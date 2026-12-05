@@ -59,16 +59,33 @@ jobs:
       - name: Build unsigned iOS archive
         working-directory: ios
         run: |
+          set -o pipefail
+          xcodebuild -version
+          mkdir -p build
           xcodebuild \
             -workspace MusiXX.xcworkspace \
             -scheme MusiXX \
             -configuration Release \
             -sdk iphoneos \
+            -destination "generic/platform=iOS" \
             -archivePath build/MusiXX.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            archive
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            archive 2>&1 | tee build/xcodebuild.log || {
+              echo "=== XCODE ERRORS SUMMARY ==="
+              grep -nE "error:|fatal error:|ARCHIVE FAILED|The following build commands failed:" build/xcodebuild.log | tail -n 80
+              exit 65
+            }
+
+      - name: Upload Xcode build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusiXX-iOS-Xcode-Log
+          path: ios/build/xcodebuild.log
 
       - name: Package Payload into IPA
         working-directory: ios

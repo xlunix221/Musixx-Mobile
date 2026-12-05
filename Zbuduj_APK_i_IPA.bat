@@ -52,6 +52,7 @@ echo Wysylanie kodu na GitHub...
 git add -A
 git commit -m "Build MusiXX Mobile" > NUL 2>&1
 git branch -M main
+git pull --rebase --autostash origin main
 git push -u origin main
 if errorlevel 1 (
     echo.
