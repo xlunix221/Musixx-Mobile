@@ -50,11 +50,25 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Select Xcode 26 (Swift 6.2+)
+        run: |
+          if [ -d "/Applications/Xcode_26.3.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+          else
+            XCODE_26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort | tail -n 1)
+            if [ -n "$XCODE_26" ]; then
+              sudo xcode-select -s "$XCODE_26/Contents/Developer"
+            fi
+          fi
+          sudo xcodebuild -runFirstLaunch || true
+          xcodebuild -version
+          swift --version
+
       - name: Install dependencies
         run: npm ci
 
       - name: Prebuild iOS native project
-        run: npx expo prebuild --platform ios
+        run: npx expo prebuild --platform ios --clean
 
       - name: Build unsigned iOS archive
         working-directory: ios
