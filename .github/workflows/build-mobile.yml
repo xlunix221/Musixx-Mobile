@@ -2,6 +2,16 @@ name: Build MusiXX Mobile (APK & IPA)
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Ktora platforme zbudowac"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - ios
+          - android
   push:
     branches:
       - main
@@ -9,6 +19,7 @@ on:
 jobs:
   build-android-apk:
     name: Build Android APK
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'both' || inputs.platform == 'android'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +33,16 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-gradle-v1-${{ hashFiles('package-lock.json', 'app.json') }}
+          restore-keys: |
+            android-gradle-v1-
 
       - name: Install dependencies
         run: npm ci
@@ -41,6 +62,7 @@ jobs:
 
   build-ios-ipa:
     name: Build iOS Unsigned IPA (SideStore / AltStore)
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'both' || inputs.platform == 'ios'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -67,8 +89,21 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Patch ExpoModulesJSI for Xcode 26.3 concurrency
+        run: node scripts/fix-expo-jsi-swift.js
+
+      - name: Cache iOS CocoaPods & Xcode DerivedData
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/xcode-derived-data
+          key: ios-xcode26-v3-${{ hashFiles('package-lock.json', 'app.json', 'scripts/fix-expo-jsi-swift.js') }}
+          restore-keys: |
+            ios-xcode26-v3-
+
       - name: Prebuild iOS native project
-        run: npx expo prebuild --platform ios --clean
+        run: npx expo prebuild --platform ios
 
       - name: Build unsigned iOS archive
         working-directory: ios
@@ -82,6 +117,7 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
+            -derivedDataPath "$HOME/xcode-derived-data" \
             -archivePath build/MusiXX.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
