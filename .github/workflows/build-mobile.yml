@@ -1,0 +1,85 @@
+name: Build MusiXX Mobile (APK & IPA)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-android-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Prebuild Android native project
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Build release APK
+        working-directory: android
+        run: ./gradlew assembleRelease
+
+      - name: Upload MusiXX APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusiXX-Android-APK
+          path: android/app/build/outputs/apk/release/app-release.apk
+
+  build-ios-ipa:
+    name: Build iOS Unsigned IPA (SideStore / AltStore)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Prebuild iOS native project
+        run: npx expo prebuild --platform ios
+
+      - name: Build unsigned iOS archive
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -workspace MusiXX.xcworkspace \
+            -scheme MusiXX \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/MusiXX.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            archive
+
+      - name: Package Payload into IPA
+        working-directory: ios
+        run: |
+          mkdir -p build/Payload
+          cp -R build/MusiXX.xcarchive/Products/Applications/MusiXX.app build/Payload/
+          cd build
+          zip -qry ../../MusiXX-iOS-unsigned.ipa Payload
+
+      - name: Upload MusiXX IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusiXX-iOS-IPA
+          path: MusiXX-iOS-unsigned.ipa
