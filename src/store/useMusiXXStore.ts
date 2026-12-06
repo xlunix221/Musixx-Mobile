@@ -116,6 +116,11 @@ interface MusiXXMobileState {
   lyrics: LyricsState;
   lyricsTranslated: boolean;
   lyricsTranslating: boolean;
+  lyricsOffsetSec: number;
+
+  sleepTimerEndsAt: number | null;
+  sleepTimerTrackEnd: boolean;
+  recentSearches: string[];
 
   dailyMixes: DailyMixItem[];
   smartPlaylists: SmartPlaylistItem[];
@@ -139,6 +144,7 @@ interface MusiXXMobileState {
   manualAuthModalOpen: boolean;
   shareCardOpen: boolean;
   addCountdownOpen: boolean;
+  trackMenuTarget: TrackMenuTarget | null;
 
   wrappedOpen: boolean;
   wrappedYear: number | null;
@@ -167,6 +173,11 @@ interface MusiXXMobileState {
   clearQueue: () => void;
 
   toggleLyricsTranslation: () => Promise<void>;
+  adjustLyricsOffset: (deltaSec: number) => void;
+  resetLyricsOffset: () => void;
+  setSleepTimer: (mode: number | 'track_end' | null) => void;
+  addRecentSearch: (q: string) => void;
+  clearRecentSearches: () => void;
 
   createPlaylist: (name: string) => Promise<boolean>;
   renamePlaylist: (oldName: string, newName: string) => Promise<boolean>;
@@ -214,6 +225,7 @@ interface MusiXXMobileState {
   setManualAuthModalOpen: (open: boolean) => void;
   setShareCardOpen: (open: boolean) => void;
   setAddCountdownOpen: (open: boolean) => void;
+  setTrackMenuTarget: (target: TrackMenuTarget | null) => void;
 }
 
 let playGeneration = 0;
@@ -299,55 +311,150 @@ function rebuildMixesAndSmartPlaylists(playlists: PlaylistItem[], history: strin
   const favArtists = (stats.top_artists || [])
     .map((a) => a.artist)
     .filter((a) => a && a.toLowerCase() !== 'musixx');
-  const fallbackArtists = ['Taco Hemingway', 'Mata', 'The Weeknd', 'Travis Scott'];
+  const fallbackArtists = ['Pop Hits', 'Rock Classics', 'Lofi Chill', 'Polski Rap'];
   const mixArtists = [...favArtists];
+  for (const h of history) {
+    if (mixArtists.length >= 4) break;
+    const art = parseTrackDisplay(h).artist;
+    if (art && art.toLowerCase() !== 'musixx' && !mixArtists.some((x) => x.toLowerCase() === art.toLowerCase())) {
+      mixArtists.push(art);
+    }
+  }
   for (const fb of fallbackArtists) {
     if (mixArtists.length >= 4) break;
     if (!mixArtists.some((x) => x.toLowerCase() === fb.toLowerCase())) mixArtists.push(fb);
   }
 
-  const dailyMixes: DailyMixItem[] = mixArtists.slice(0, 4).map((artist, idx) => ({
+  const dailyMixes: DailyMixItem[] = mixArtists.slice(0, 4).map((artist) => ({
     artist,
-    title: `Daily Mix ${idx + 1}`,
-    subtitle: `${artist} i podobne brzmienia`,
+    title: `Daily Mix: ${artist}`,
+    subtitle: `Wyselekcjonowane pod ${artist}`,
     cover_query: artist,
   }));
 
+  const songsCount = stats.songs_count || {};
+  const recentTailSet = new Set(history.slice(0, 10).map((x) => x.toLowerCase()));
+  const pool = new Map<string, { query: string; plays: number; histPos: number; inPlaylist: boolean }>();
+
+  const ensureCand = (rawQ: string) => {
+    const clean = (rawQ || '').trim();
+    if (!clean || !clean.includes(' - ')) return null;
+    const key = clean.toLowerCase();
+    let rec = pool.get(key);
+    if (!rec) {
+      rec = { query: clean, plays: Number(songsCount[clean] || 0), histPos: -1, inPlaylist: false };
+      pool.set(key, rec);
+    }
+    return rec;
+  };
+
+  for (const [q, cnt] of Object.entries(songsCount)) {
+    const c = ensureCand(q);
+    if (c) c.plays = Math.max(c.plays, Number(cnt || 0));
+  }
+  history.forEach((hq, idx) => {
+    const c = ensureCand(hq);
+    if (c) {
+      if (c.histPos === -1) c.histPos = idx;
+      if (c.plays === 0) c.plays = 1;
+    }
+  });
+  for (const pl of playlists) {
+    for (const s of pl.songs || []) {
+      const c = ensureCand(getSongQueryStr(s));
+      if (c) {
+        c.inPlaylist = true;
+        if (c.plays === 0) c.plays = 1;
+      }
+    }
+  }
+
+  const allCands = Array.from(pool.values());
+
+  const forgottenTracks = allCands
+    .filter((c) => !recentTailSet.has(c.query.toLowerCase()) && (c.plays >= 2 || c.inPlaylist || c.histPos >= 10))
+    .sort((a, b) => b.plays * 10 + (b.inPlaylist ? 5 : 0) - (a.plays * 10 + (a.inPlaylist ? 5 : 0)))
+    .slice(0, 18)
+    .map((c) => c.query);
+
+  const weeklyTracks = allCands
+    .sort((a, b) => {
+      const recA = a.histPos >= 0 ? Math.max(0, 20 - a.histPos) * 2 : 0;
+      const recB = b.histPos >= 0 ? Math.max(0, 20 - b.histPos) * 2 : 0;
+      return recB + Math.min(b.plays, 25) * 1.6 - (recA + Math.min(a.plays, 25) * 1.6);
+    })
+    .slice(0, 18)
+    .map((c) => c.query);
+
+  const nightKws = ['night', 'noc', 'chill', 'lofi', 'lo-fi', 'slow', 'moon', 'dream', 'midnight', 'rain', 'acoustic', 'sad', 'vibe', 'late'];
+  const nightTracks = allCands
+    .map((c) => {
+      const kwBonus = nightKws.some((kw) => c.query.toLowerCase().includes(kw)) ? 24 : 0;
+      return { q: c.query, score: kwBonus + Math.min(c.plays, 15) * 1.4 + (c.inPlaylist ? 4 : 0) };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 18)
+    .map((x) => x.q);
+
+  const freshTracks = allCands
+    .filter((c) => (c.histPos >= 0 && c.histPos < 20) || c.plays <= 4)
+    .sort((a, b) => (a.histPos === -1 ? 99 : a.histPos) - (b.histPos === -1 ? 99 : b.histPos))
+    .slice(0, 18)
+    .map((c) => c.query);
+
   const favPl = playlists.find((p) => p.name.toLowerCase() === 'ulubione');
-  const favQueries = (favPl?.songs || []).map(getSongQueryStr).filter(Boolean);
-  const topSongQueries = (stats.top_songs || []).map((s) => s.query).filter(Boolean);
+  const fallbackPool = (favPl?.songs || []).map(getSongQueryStr).filter(Boolean);
+  const pickTracks = (list: string[], fallbackQuery: string) =>
+    list.length > 0 ? list : fallbackPool.length > 0 ? fallbackPool.slice(0, 15) : [fallbackQuery];
+
+  const topArtistSeed = favArtists[0] || 'Top Hits';
+  const mkSub = (list: string[], desc: string) =>
+    list.length > 0 ? `${list.length} utworów • ${desc}` : `Auto-miks • ${desc}`;
 
   const smartPlaylists: SmartPlaylistItem[] = [
     {
-      id: 'on_repeat',
-      title: 'Na okrągło',
-      subtitle: 'Najczęściej odtwarzane u Ciebie',
-      badge: 'REPLAY MIX',
-      queries: topSongQueries.length > 0 ? topSongQueries.slice(0, 15) : history.slice(0, 15),
-      colors: ['#E0315B', '#1a121b'],
+      id: 'forgotten_hits',
+      title: 'Zapomniane hity',
+      subtitle: mkSub(forgottenTracks, 'Dawno niegrane perełki'),
+      badge: 'POWRÓT',
+      queries: pickTracks(forgottenTracks, `${topArtistSeed} greatest hits`),
+      colors: ['#E0315B', '#7928CA'],
     },
     {
-      id: 'favorites_mix',
-      title: 'Twój Mix Ulubionych',
-      subtitle: 'Szybka pętla z serduszek',
-      badge: 'ULUBIONE',
-      queries: favQueries.length > 0 ? favQueries.slice(0, 20) : history.slice(0, 15),
-      colors: ['#3B82F6', '#111827'],
+      id: 'weekly_top',
+      title: 'Najczęściej w tym tygodniu',
+      subtitle: mkSub(weeklyTracks, 'Twoje hity ostatnich dni'),
+      badge: 'TOP TYGODNIA',
+      queries: pickTracks(weeklyTracks, history[0] || `${topArtistSeed} top`),
+      colors: ['#F59E0B', '#E0315B'],
     },
     {
-      id: 'discover_weekly',
-      title: 'Miks Odkryć',
-      subtitle: 'Świeże polecenia pod Twój gust',
-      badge: 'DISCOVERY',
-      queries:
-        mixArtists.length > 0
-          ? mixArtists.map((a) => `${a} top hits`)
-          : ['Polski Rap 2026', 'Top Pop 2026'],
-      colors: ['#10B981', '#0f1f1c'],
+      id: 'night_vibe',
+      title: 'Nocny Vibe',
+      subtitle: mkSub(nightTracks, 'Wieczorne i nocne sesje'),
+      badge: 'WIECZÓR',
+      queries: pickTracks(nightTracks, 'Lofi Chill night vibe'),
+      colors: ['#3B82F6', '#6366F1'],
+    },
+    {
+      id: 'fresh_discoveries',
+      title: 'Świeże odkrycia',
+      subtitle: mkSub(freshTracks, 'Nowości z ostatnich 14 dni'),
+      badge: '14 DNI',
+      queries: pickTracks(freshTracks, 'Polski Rap nowości 2026'),
+      colors: ['#10B981', '#06B6D4'],
     },
   ];
 
   return { dailyMixes, smartPlaylists };
+}
+
+export interface TrackMenuTarget {
+  entry: SongEntry;
+  cover?: string | null;
+  playlistName?: string;
+  playlistIndex?: number;
+  isOfflineList?: boolean;
 }
 
 export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
@@ -364,6 +471,7 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
     activeTab: 'home',
     subStack: [],
     nowPlayingOpen: false,
+    trackMenuTarget: null,
 
     settings: DEFAULT_SETTINGS,
     authSession: null,
@@ -402,6 +510,11 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
     lyrics: { found: false, synced: false },
     lyricsTranslated: false,
     lyricsTranslating: false,
+    lyricsOffsetSec: 0,
+
+    sleepTimerEndsAt: null,
+    sleepTimerTrackEnd: false,
+    recentSearches: [],
 
     dailyMixes: [],
     smartPlaylists: [],
@@ -579,7 +692,28 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
           isPaused: st.isLoaded ? !st.playing : state.isPaused,
         });
 
+        if (state.sleepTimerEndsAt && nowMs >= state.sleepTimerEndsAt) {
+          mobileAudio.pause();
+          set({
+            isPaused: true,
+            sleepTimerEndsAt: null,
+            sleepTimerTrackEnd: false,
+          });
+          state.showToast('Wyłącznik czasowy zatrzymał odtwarzanie', 'accent');
+          return;
+        }
+
         if (st.didJustFinish) {
+          if (state.sleepTimerTrackEnd) {
+            mobileAudio.pause();
+            set({
+              isPaused: true,
+              sleepTimerTrackEnd: false,
+              sleepTimerEndsAt: null,
+            });
+            state.showToast('Zatrzymano po zakończeniu utworu', 'accent');
+            return;
+          }
           void get().nextTrack();
         }
       });
@@ -795,6 +929,7 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
         queueContextName: contextName || state.queueContextName || 'Kolejka',
         lyrics: { found: false, synced: false, loading: true, query },
         lyricsTranslated: false,
+        lyricsOffsetSec: 0,
       });
 
       // Local history + stats update
@@ -1108,6 +1243,38 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
         queue: s.currentQuery ? [s.currentQuery] : [],
         queueIndex: s.currentQuery ? 0 : -1,
       })),
+
+    adjustLyricsOffset: (deltaSec) =>
+      set((s) => ({
+        lyricsOffsetSec: Number(Math.max(-15, Math.min(15, (s.lyricsOffsetSec || 0) + deltaSec)).toFixed(2)),
+      })),
+
+    resetLyricsOffset: () => set({ lyricsOffsetSec: 0 }),
+
+    setSleepTimer: (mode) => {
+      if (mode === null) {
+        set({ sleepTimerEndsAt: null, sleepTimerTrackEnd: false });
+        get().showToast('Wyłącznik czasowy wyłączony', 'neutral');
+      } else if (mode === 'track_end') {
+        set({ sleepTimerEndsAt: null, sleepTimerTrackEnd: true });
+        get().showToast('Zatrzyma się po tym utworze', 'accent');
+      } else {
+        const mins = Math.max(1, mode);
+        set({ sleepTimerEndsAt: Date.now() + mins * 60_000, sleepTimerTrackEnd: false });
+        get().showToast(`Wyłącznik czasowy: za ${mins} min`, 'accent');
+      }
+    },
+
+    addRecentSearch: (q) =>
+      set((s) => {
+        const clean = q.trim();
+        if (!clean) return s;
+        return {
+          recentSearches: [clean, ...s.recentSearches.filter((x) => x.toLowerCase() !== clean.toLowerCase())].slice(0, 12),
+        };
+      }),
+
+    clearRecentSearches: () => set({ recentSearches: [] }),
 
     toggleLyricsTranslation: async () => {
       const s = get();
@@ -1828,5 +1995,6 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
     setManualAuthModalOpen: (open) => set({ manualAuthModalOpen: open }),
     setShareCardOpen: (open) => set({ shareCardOpen: open }),
     setAddCountdownOpen: (open) => set({ addCountdownOpen: open }),
+    setTrackMenuTarget: (target) => set({ trackMenuTarget: target }),
   };
 });

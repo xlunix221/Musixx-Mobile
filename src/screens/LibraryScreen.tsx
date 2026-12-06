@@ -1,10 +1,15 @@
-import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Cloud, CloudDownload, Download, Heart, Play, Plus, Trash2 } from 'lucide-react-native';
-import { getSongQueryStr } from '../lib/format';
+import React, { useMemo, useState } from 'react';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import * as Haptics from 'expo-haptics';
+import { Cloud, CloudDownload, Heart, HardDrive, Play, Plus, Trash2 } from 'lucide-react-native';
+import { formatBytes, getSongQueryStr } from '../lib/format';
+import { toColorWithAlpha } from '../lib/color';
 import { useMusiXXStore } from '../store/useMusiXXStore';
 import { TrackCover } from '../components/TrackCover';
 import { TrackRow } from '../components/TrackRow';
+
+type LibraryFilter = 'all' | 'playlists' | 'offline';
 
 export function LibraryScreen() {
   const accent = useMusiXXStore((s) => s.settings.accent_color || '#E0315B');
@@ -15,241 +20,471 @@ export function LibraryScreen() {
   const pushScreen = useMusiXXStore((s) => s.pushScreen);
   const playPlaylist = useMusiXXStore((s) => s.playPlaylist);
   const playTrack = useMusiXXStore((s) => s.playTrack);
+  const removeOffline = useMusiXXStore((s) => s.removeOffline);
+  const clearOfflineCache = useMusiXXStore((s) => s.clearOfflineCache);
   const setCreatePlaylistOpen = useMusiXXStore((s) => s.setCreatePlaylistOpen);
   const setImportCloudModalOpen = useMusiXXStore((s) => s.setImportCloudModalOpen);
 
-  const [chip, setChip] = useState<'all' | 'offline' | 'cloud'>('all');
+  const [filter, setFilter] = useState<LibraryFilter>('all');
 
-  const visiblePlaylists = playlists.filter((pl) => {
-    if (chip === 'cloud') return Boolean(pl.cloud?.cloud_id);
-    if (chip === 'offline') {
-      return pl.songs.some((s) => Boolean(offlineTracks[getSongQueryStr(s).toLowerCase()]));
-    }
-    return true;
-  });
+  const offlineList = useMemo(
+    () => Object.values(offlineTracks).sort((a, b) => (b.downloadedAt || 0) - (a.downloadedAt || 0)),
+    [offlineTracks],
+  );
+  const totalOfflineBytes = useMemo(
+    () => offlineList.reduce((acc, r) => acc + (r.sizeBytes || 0), 0),
+    [offlineList],
+  );
 
-  const offlineList = Object.values(offlineTracks).sort((a, b) => b.downloadedAt - a.downloadedAt);
+  const offlineQueueEntries = useMemo(
+    () =>
+      offlineList.map((o) => ({
+        query: o.query,
+        title: o.title,
+        artist: o.artist,
+        duration: o.duration,
+        cover: o.coverUrl,
+      })),
+    [offlineList],
+  );
+
+  const confirmClearAllOffline = () => {
+    if (offlineList.length === 0) return;
+    Alert.alert(
+      'Usunąć wszystkie pobrane Offline?',
+      `Zwolni to ${formatBytes(totalOfflineBytes)} (${offlineList.length} utw.) z pamięci telefonu.`,
+      [
+        { text: 'Anuluj', style: 'cancel' },
+        {
+          text: 'Usuń wszystko',
+          style: 'destructive',
+          onPress: () => {
+            void clearOfflineCache();
+          },
+        },
+      ],
+    );
+  };
 
   return (
-    <View style={styles.root}>
+    <View style={styles.container}>
+      {/* Apple Music Header */}
       <View style={styles.header}>
-        <Text style={styles.pageTitle}>Biblioteka</Text>
-        <View style={styles.headerBtns}>
-          <Pressable onPress={() => setImportCloudModalOpen(true)} style={styles.iconPill}>
-            <CloudDownload size={18} color="#ffffff" />
+        <View>
+          <Text style={styles.kicker}>TWOJA KOLEKCJA</Text>
+          <Text style={styles.headerTitle}>Biblioteka</Text>
+        </View>
+        <View style={styles.headerActions}>
+          <Pressable
+            onPress={() => setImportCloudModalOpen(true)}
+            style={styles.pillBtn}
+            accessibilityLabel="Importuj z chmury"
+          >
+            <CloudDownload size={15} color="#e4e4e7" />
+            <Text style={styles.pillBtnText}>Import</Text>
           </Pressable>
-          <Pressable onPress={() => pushScreen({ kind: 'trash' })} style={styles.iconPill}>
-            <Trash2 size={18} color="#ffffff" />
+          <Pressable
+            onPress={() => pushScreen({ kind: 'trash' })}
+            style={styles.pillBtn}
+            accessibilityLabel="Kosz"
+          >
+            <Trash2 size={15} color="#a1a1aa" />
             {trashCount > 0 ? <Text style={styles.badgeNum}>{trashCount}</Text> : null}
           </Pressable>
-          <Pressable onPress={() => setCreatePlaylistOpen(true)} style={[styles.addBtn, { backgroundColor: accent }]}>
-            <Plus size={18} color="#ffffff" />
-            <Text style={styles.addBtnText}>Nowa</Text>
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              setCreatePlaylistOpen(true);
+            }}
+            style={[styles.primaryPillBtn, { backgroundColor: accent }]}
+          >
+            <Plus size={15} color="#ffffff" />
+            <Text style={styles.primaryPillText}>Nowa</Text>
           </Pressable>
         </View>
       </View>
 
-      <View style={styles.chipRow}>
-        {(
-          [
-            { id: 'all', label: 'Wszystkie' },
-            { id: 'offline', label: `Offline (${offlineList.length})` },
-            { id: 'cloud', label: 'Chmura' },
-          ] as const
-        ).map((c) => {
-          const active = chip === c.id;
+      {/* Filter Chips */}
+      <View style={styles.filterRow}>
+        {[
+          { id: 'all' as const, label: 'Wszystko' },
+          { id: 'playlists' as const, label: `Playlisty (${playlists.length})` },
+          { id: 'offline' as const, label: `Offline (${offlineList.length})` },
+        ].map((chip) => {
+          const active = filter === chip.id;
           return (
-            <Pressable key={c.id} onPress={() => setChip(c.id)} style={[styles.chip, active && { backgroundColor: '#ffffff' }]}>
-              <Text style={[styles.chipText, active && { color: '#09090b' }]}>{c.label}</Text>
+            <Pressable
+              key={chip.id}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setFilter(chip.id);
+              }}
+              style={[
+                styles.filterChip,
+                active && { backgroundColor: accent, borderColor: accent },
+              ]}
+            >
+              <Text style={[styles.filterText, active && { color: '#ffffff' }]}>
+                {chip.label}
+              </Text>
             </Pressable>
           );
         })}
       </View>
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 155 }}>
-        {visiblePlaylists.map((pl) => {
-          const offlineCount = pl.songs.filter((s) => Boolean(offlineTracks[getSongQueryStr(s).toLowerCase()])).length;
-          const isFav = pl.name.toLowerCase() === 'ulubione';
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+        {/* Sekcja Playlisty */}
+        {filter !== 'offline' ? (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>Playlisty</Text>
+            <View style={styles.playlistGroup}>
+              {playlists.map((pl, idx) => {
+                const offlineCount = pl.songs.filter((s) =>
+                  Boolean(offlineTracks[getSongQueryStr(s).toLowerCase()]),
+                ).length;
+                const isFav = pl.name.toLowerCase() === 'ulubione';
 
-          return (
-            <Pressable
-              key={pl.name}
-              onPress={() => pushScreen({ kind: 'playlist', name: pl.name })}
-              style={styles.plCard}
-            >
-              {isFav && !pl.cover_data ? (
-                <View style={[styles.favThumb, { backgroundColor: accent }]}>
-                  <Heart size={22} color="#ffffff" fill="#ffffff" />
-                </View>
-              ) : (
-                <TrackCover
-                  uri={pl.cover_data}
-                  query={pl.songs[0] ? getSongQueryStr(pl.songs[0]) : undefined}
-                  size={54}
-                  radius={12}
-                />
-              )}
+                return (
+                  <React.Fragment key={pl.name}>
+                    {idx > 0 ? <View style={styles.divider} /> : null}
+                    <Pressable
+                      onPress={() => pushScreen({ kind: 'playlist', name: pl.name })}
+                      style={({ pressed }) => [styles.plRow, pressed && styles.rowPressed]}
+                    >
+                      {isFav && !pl.cover_data ? (
+                        <LinearGradient colors={['#FA243C', '#9D174D']} style={styles.favBox}>
+                          <Heart size={20} color="#ffffff" fill="#ffffff" />
+                        </LinearGradient>
+                      ) : (
+                        <TrackCover
+                          uri={pl.cover_data}
+                          query={pl.songs[0] ? getSongQueryStr(pl.songs[0]) : undefined}
+                          size={54}
+                          radius={11}
+                        />
+                      )}
 
-              <View style={{ flex: 1 }}>
-                <Text style={styles.plName} numberOfLines={1}>
-                  {pl.name}
-                </Text>
-                <View style={styles.metaRow}>
-                  {pl.cloud?.cloud_id ? <Cloud size={12} color="#38bdf8" /> : null}
-                  {offlineCount > 0 ? <Download size={12} color="#10B981" /> : null}
-                  <Text style={styles.plMeta}>
-                    {pl.count} {pl.count === 1 ? 'utwór' : 'utw.'}
-                    {offlineCount > 0 ? ` • ${offlineCount} offline` : ''}
-                  </Text>
-                </View>
-              </View>
+                      <View style={styles.plMeta}>
+                        <View style={styles.plTitleRow}>
+                          <Text style={styles.plName} numberOfLines={1}>
+                            {pl.name}
+                          </Text>
+                          {pl.cloud?.cloud_id ? <Cloud size={12} color="#38bdf8" /> : null}
+                        </View>
+                        <Text style={styles.plSub}>
+                          {pl.count} {pl.count === 1 ? 'utwór' : 'utw.'}
+                          {offlineCount > 0 ? (
+                            <Text style={{ color: '#34d399' }}> • {offlineCount} offline</Text>
+                          ) : null}
+                        </Text>
+                      </View>
 
-              <Pressable onPress={() => void playPlaylist(pl.name, false)} style={styles.playSmallBtn}>
-                <Play size={16} color="#ffffff" fill="#ffffff" style={{ marginLeft: 1 }} />
-              </Pressable>
-            </Pressable>
-          );
-        })}
-
-        {offlineList.length > 0 ? (
-          <View style={styles.offlineSection}>
-            <Text style={styles.sectionTitle}>Pobrane utwory ({offlineList.length})</Text>
-            {offlineList.map((rec) => (
-              <TrackRow
-                key={rec.query}
-                entry={{ query: rec.query, title: rec.title, artist: rec.artist, duration: rec.duration, cover: rec.coverUrl }}
-                cover={rec.coverUrl}
-                onPress={() =>
-                  void playTrack(
-                    { query: rec.query, title: rec.title, artist: rec.artist, duration: rec.duration, cover: rec.coverUrl },
-                    offlineList.map((o) => ({ query: o.query, title: o.title, artist: o.artist, duration: o.duration, cover: o.coverUrl })),
-                    'Pobrane Offline',
-                  )
-                }
-                onArtistPress={(artist) => pushScreen({ kind: 'artist', name: artist })}
-              />
-            ))}
+                      <Pressable
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                          void playPlaylist(pl.name, false);
+                        }}
+                        style={[styles.playPillBtn, { backgroundColor: toColorWithAlpha(accent, 0.16) }]}
+                        hitSlop={8}
+                      >
+                        <Play size={15} color={accent} fill={accent} />
+                      </Pressable>
+                    </Pressable>
+                  </React.Fragment>
+                );
+              })}
+            </View>
           </View>
         ) : null}
+
+        {/* Sekcja Offline */}
+        {filter !== 'playlists' ? (
+          <View style={styles.section}>
+            <View style={styles.sectionHeaderRow}>
+              <View style={styles.sectionHeaderLeft}>
+                <HardDrive size={15} color="#34d399" />
+                <Text style={styles.sectionTitle}>Pobrane Offline ({offlineList.length})</Text>
+                {totalOfflineBytes > 0 ? (
+                  <View style={styles.sizeBadge}>
+                    <Text style={styles.sizeBadgeText}>{formatBytes(totalOfflineBytes)}</Text>
+                  </View>
+                ) : null}
+              </View>
+              {offlineList.length > 0 ? (
+                <Pressable onPress={confirmClearAllOffline} style={styles.clearOfflineBtn}>
+                  <Trash2 size={12} color="#f87171" />
+                  <Text style={styles.clearOfflineText}>Wyczyść</Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            {offlineList.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <Text style={styles.emptyTitle}>Brak pobranych utworów</Text>
+                <Text style={styles.emptySub}>
+                  Naciśnij „•••” obok dowolnego utworu i wybierz „Pobierz Offline”, aby słuchać bez
+                  internetu. Tutaj możesz też wygodnie je usuwać.
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.offlineListCard}>
+                {offlineList.map((rec) => (
+                  <TrackRow
+                    key={rec.query}
+                    entry={{
+                      query: rec.query,
+                      title: rec.title,
+                      artist: rec.artist,
+                      duration: rec.duration,
+                      cover: rec.coverUrl,
+                    }}
+                    cover={rec.coverUrl}
+                    subtitle={`${rec.artist} • ${formatBytes(rec.sizeBytes)}`}
+                    isOfflineList
+                    onPress={() =>
+                      void playTrack(
+                        {
+                          query: rec.query,
+                          title: rec.title,
+                          artist: rec.artist,
+                          duration: rec.duration,
+                          cover: rec.coverUrl,
+                        },
+                        offlineQueueEntries,
+                        'Pobrane Offline',
+                      )
+                    }
+                    onRemove={() => void removeOffline(rec.query)}
+                    onArtistPress={(artist) => pushScreen({ kind: 'artist', name: artist })}
+                  />
+                ))}
+              </View>
+            )}
+          </View>
+        ) : null}
+
+        <View style={styles.footerSpacer} />
       </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: {
+  container: {
     flex: 1,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
   },
   header: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-end',
     justifyContent: 'space-between',
-    marginTop: 8,
-    marginBottom: 12,
+    paddingTop: 10,
+    paddingBottom: 12,
   },
-  pageTitle: {
+  kicker: {
+    color: '#a1a1aa',
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 1.5,
+  },
+  headerTitle: {
     color: '#ffffff',
-    fontSize: 27,
+    fontSize: 28,
     fontWeight: '900',
     letterSpacing: -0.6,
   },
-  headerBtns: {
+  headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
   },
-  iconPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    padding: 9,
-    borderRadius: 12,
-    backgroundColor: 'rgba(255,255,255,0.08)',
-  },
-  badgeNum: {
-    color: '#ffffff',
-    fontSize: 11.5,
-    fontWeight: '800',
-  },
-  addBtn: {
+  pillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
+    paddingHorizontal: 10,
+    height: 34,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
   },
-  addBtnText: {
-    color: '#ffffff',
-    fontSize: 13,
+  pillBtnText: {
+    color: '#e4e4e7',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  badgeNum: {
+    color: '#f87171',
+    fontSize: 11.5,
     fontWeight: '800',
   },
-  chipRow: {
+  primaryPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    height: 34,
+    borderRadius: 999,
+  },
+  primaryPillText: {
+    color: '#ffffff',
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  filterRow: {
     flexDirection: 'row',
     gap: 8,
-    marginBottom: 14,
+    marginBottom: 12,
   },
-  chip: {
+  filterChip: {
     paddingHorizontal: 13,
     paddingVertical: 7,
     borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: 'rgba(255,255,255,0.07)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
   },
-  chipText: {
-    color: '#e4e4e7',
+  filterText: {
+    color: '#d4d4d8',
     fontSize: 12.5,
     fontWeight: '700',
   },
-  plCard: {
+  scrollContent: {
+    paddingBottom: 32,
+  },
+  section: {
+    marginBottom: 20,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  sectionHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  sectionTitle: {
+    color: '#ffffff',
+    fontSize: 18,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+    marginBottom: 8,
+  },
+  sizeBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: 'rgba(16,185,129,0.14)',
+    marginBottom: 8,
+  },
+  sizeBadgeText: {
+    color: '#34d399',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  clearOfflineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(248,113,113,0.14)',
+    marginBottom: 8,
+  },
+  clearOfflineText: {
+    color: '#f87171',
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  playlistGroup: {
+    borderRadius: 18,
+    backgroundColor: 'rgba(24,24,29,0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    overflow: 'hidden',
+  },
+  divider: {
+    height: 1,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    marginLeft: 78,
+  },
+  plRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    padding: 10,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255,255,255,0.06)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.07)',
-    marginBottom: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
-  favThumb: {
+  rowPressed: {
+    backgroundColor: 'rgba(255,255,255,0.06)',
+  },
+  favBox: {
     width: 54,
     height: 54,
-    borderRadius: 12,
+    borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  plMeta: {
+    flex: 1,
+    minWidth: 0,
+  },
+  plTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   plName: {
     color: '#ffffff',
     fontSize: 15.5,
     fontWeight: '800',
+    flexShrink: 1,
   },
-  metaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    marginTop: 3,
-  },
-  plMeta: {
+  plSub: {
     color: '#a1a1aa',
     fontSize: 12.5,
-    fontWeight: '500',
+    fontWeight: '600',
+    marginTop: 2,
   },
-  playSmallBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: 'rgba(255,255,255,0.1)',
+  playPillBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  offlineSection: {
-    marginTop: 18,
+  offlineListCard: {
+    borderRadius: 18,
+    backgroundColor: 'rgba(24,24,29,0.68)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    padding: 6,
   },
-  sectionTitle: {
+  emptyCard: {
+    borderRadius: 18,
+    backgroundColor: 'rgba(24,24,29,0.68)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    padding: 18,
+  },
+  emptyTitle: {
     color: '#ffffff',
-    fontSize: 17.5,
+    fontSize: 15,
     fontWeight: '800',
-    marginBottom: 8,
+    marginBottom: 4,
+  },
+  emptySub: {
+    color: '#a1a1aa',
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  footerSpacer: {
+    height: 90,
   },
 });

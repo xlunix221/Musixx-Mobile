@@ -1,7 +1,17 @@
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { BarChart3, Clock, Heart, Play, Plus, Radio, Settings, Sparkles } from 'lucide-react-native';
+import * as Haptics from 'expo-haptics';
+import {
+  BarChart3,
+  Clock,
+  Heart,
+  Play,
+  Plus,
+  Radio,
+  Settings,
+  Sparkles,
+} from 'lucide-react-native';
 import { parseTrackDisplay } from '../lib/format';
 import { toColorWithAlpha } from '../lib/color';
 import { useMusiXXStore } from '../store/useMusiXXStore';
@@ -21,6 +31,7 @@ export function HomeScreen() {
   const stats = useMusiXXStore((s) => s.stats);
   const upcomingReleases = useMusiXXStore((s) => s.upcomingReleases);
 
+  const setTab = useMusiXXStore((s) => s.setTab);
   const pushScreen = useMusiXXStore((s) => s.pushScreen);
   const playTrack = useMusiXXStore((s) => s.playTrack);
   const playPlaylist = useMusiXXStore((s) => s.playPlaylist);
@@ -31,12 +42,18 @@ export function HomeScreen() {
 
   const hr = new Date().getHours();
   const greeting =
-    hr >= 22 || hr < 5 ? 'Dobrej nocy' : hr >= 18 ? 'Dobry wieczór' : hr >= 12 ? 'Miłego popołudnia' : 'Dzień dobry';
+    hr >= 22 || hr < 5
+      ? 'Dobrej nocy'
+      : hr >= 18
+        ? 'Dobry wieczór'
+        : hr >= 12
+          ? 'Miłego popołudnia'
+          : 'Dzień dobry';
 
   type QuickTile =
     | { kind: 'playlist'; title: string; sub: string; name: string; cover?: string | null }
     | { kind: 'track'; title: string; sub: string; query: string }
-    | { kind: 'mix'; title: string; sub: string; artist: string };
+    | { kind: 'mix'; title: string; sub: string; artist: string; coverQuery: string };
 
   const quickTiles: QuickTile[] = [];
   const fav = playlists.find((p) => p.name.toLowerCase() === 'ulubione');
@@ -68,8 +85,9 @@ export function HomeScreen() {
     quickTiles.push({
       kind: 'mix',
       title: mix.title || `Daily Mix: ${mix.artist}`,
-      sub: mix.artist,
+      sub: `Miks dnia • ${mix.artist}`,
       artist: mix.artist,
+      coverQuery: mix.cover_query || mix.artist,
     });
   }
 
@@ -77,137 +95,199 @@ export function HomeScreen() {
     .filter((a) => a.artist && a.artist.toLowerCase() !== 'musixx')
     .slice(0, 8);
 
+  const playDailyMix = (mix: (typeof dailyMixes)[number]) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const label = mix.title || `Daily Mix: ${mix.artist}`;
+    const q = mix.cover_query || `${mix.artist} top hits`;
+    void playTrack(q, [q, `${mix.artist} best songs`], label);
+  };
+
   return (
     <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+      {/* Top Header */}
       <View style={styles.topRow}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.brandTag}>MUSIXX STUDIO</Text>
+          <Text style={styles.brandTag}>MusiXX</Text>
           <Text style={styles.greeting}>{greeting}</Text>
         </View>
-
-        <View style={styles.headerActions}>
-          <Pressable onPress={() => pushScreen({ kind: 'replay' })} style={styles.headerIconBtn}>
-            <BarChart3 size={20} color="#ffffff" />
+        <View style={styles.headerIcons}>
+          <Pressable
+            onPress={() => pushScreen({ kind: 'replay' })}
+            style={styles.headerIconBtn}
+            accessibilityLabel="Replay i statystyki"
+          >
+            <BarChart3 size={18} color="#d4d4d8" />
           </Pressable>
-          <Pressable onPress={() => pushScreen({ kind: 'history' })} style={styles.headerIconBtn}>
-            <Clock size={20} color="#ffffff" />
+          <Pressable
+            onPress={() => pushScreen({ kind: 'history' })}
+            style={styles.headerIconBtn}
+            accessibilityLabel="Historia odtwarzania"
+          >
+            <Clock size={18} color="#d4d4d8" />
           </Pressable>
-          <Pressable onPress={() => pushScreen({ kind: 'settings' })} style={styles.headerIconBtn}>
-            <Settings size={20} color="#ffffff" />
+          <Pressable
+            onPress={() => setTab('settings')}
+            style={styles.headerIconBtn}
+            accessibilityLabel="Ustawienia"
+          >
+            <Settings size={18} color="#d4d4d8" />
           </Pressable>
           <Pressable
             onPress={() =>
-              auth.authenticated && auth.discord_id
+              auth.authenticated
                 ? pushScreen({ kind: 'profile', discordId: auth.discord_id })
-                : pushScreen({ kind: 'settings' })
+                : setTab('settings')
             }
-            style={{ marginLeft: 4 }}
           >
-            <AvatarCircle
-              uri={auth.avatar_url}
-              name={auth.username || 'M'}
-              size={34}
-              ringColor={auth.authenticated ? accent : undefined}
-            />
+            <AvatarCircle uri={auth.avatar_url} name={auth.username || 'M'} size={36} ringColor={accent} />
           </Pressable>
         </View>
       </View>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-        {(
-          [
-            { id: 'all', label: 'Wszystko' },
-            { id: 'mixes', label: 'Daily Mixy' },
-            { id: 'smart', label: 'Wybrane dla Ciebie' },
-            { id: 'library', label: 'Twoje Playlisty' },
-          ] as const
-        ).map((c) => {
-          const active = filter === c.id;
+      {/* Filtry sekcji */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.chipRow}
+        style={{ marginBottom: 14 }}
+      >
+        {[
+          { id: 'all' as const, label: 'Wszystko' },
+          { id: 'mixes' as const, label: 'Miksy dnia' },
+          { id: 'smart' as const, label: 'Inteligentne' },
+          { id: 'library' as const, label: 'Twoja biblioteka' },
+        ].map((chip) => {
+          const active = filter === chip.id;
           return (
-            <Pressable key={c.id} onPress={() => setFilter(c.id)} style={[styles.chip, active && { backgroundColor: '#ffffff' }]}>
-              <Text style={[styles.chipText, active && { color: '#09090b' }]}>{c.label}</Text>
+            <Pressable
+              key={chip.id}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setFilter(chip.id);
+              }}
+              style={[
+                styles.chip,
+                active && { backgroundColor: accent, borderColor: accent },
+              ]}
+            >
+              <Text style={[styles.chipText, active && { color: '#ffffff' }]}>{chip.label}</Text>
             </Pressable>
           );
         })}
       </ScrollView>
 
-      {/* Hero Wrapped Promo */}
+      {/* Subtelny Baner MusiXX Wrapped */}
       {filter === 'all' ? (
-        <Pressable onPress={() => openWrapped(null, null)} style={styles.wrappedBannerWrap}>
-          <LinearGradient colors={[toColorWithAlpha(accent, 0.55), '#171720']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.wrappedBanner}>
+        <Pressable onPress={() => openWrapped(null, null)} style={styles.wrappedWrap}>
+          <LinearGradient
+            colors={[toColorWithAlpha(accent, 0.24), 'rgba(24,24,29,0.88)']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={[styles.wrappedBanner, { borderColor: toColorWithAlpha(accent, 0.35) }]}
+          >
             <View style={{ flex: 1 }}>
-              <Text style={[styles.wrappedTag, { color: '#ffffff' }]}>MUSIXX WRAPPED {new Date().getFullYear()}</Text>
-              <Text style={styles.wrappedTitle}>Twoje podsumowanie słuchania</Text>
-              <Text style={styles.wrappedSub}>
-                {stats.songs_played || 0} odtworzeń • {stats.total_minutes || 0} min • Kliknij, aby otworzyć Story
-              </Text>
+              <View style={styles.wrappedKickerRow}>
+                <Sparkles size={13} color={accent} />
+                <Text style={[styles.wrappedKicker, { color: accent }]}>TWÓJ RAPORT</Text>
+              </View>
+              <Text style={styles.wrappedTitle}>MusiXX Wrapped</Text>
+              <Text style={styles.wrappedSub}>Zobacz topowych artystów i ulubione utwory</Text>
             </View>
-            <View style={[styles.wrappedIconBox, { backgroundColor: accent }]}>
-              <Sparkles size={20} color="#ffffff" />
+            <View style={[styles.wrappedPill, { backgroundColor: accent }]}>
+              <Text style={styles.wrappedPillText}>Otwórz</Text>
             </View>
           </LinearGradient>
         </Pressable>
       ) : null}
 
-      {/* Quick Picks 2-column Grid */}
-      {filter === 'all' || filter === 'library' ? (
+      {/* Quick Picks Grid */}
+      {(filter === 'all' || filter === 'library') && quickTiles.length > 0 ? (
         <View style={styles.quickGrid}>
           {quickTiles.map((tile, idx) => (
             <Pressable
-              key={`${tile.kind}_${tile.title}_${idx}`}
+              key={`${tile.title}_${idx}`}
               onPress={() => {
                 if (tile.kind === 'playlist') pushScreen({ kind: 'playlist', name: tile.name });
-                else if (tile.kind === 'track') void playTrack(tile.query, history.slice(0, 20), 'Ostatnio grane');
-                else pushScreen({ kind: 'artist', name: tile.artist });
+                else if (tile.kind === 'track') {
+                  void playTrack(tile.query, history.slice(0, 20), 'Ostatnio grane');
+                } else {
+                  void playTrack(tile.coverQuery, [tile.coverQuery], tile.title);
+                }
               }}
-              style={styles.quickCard}
+              style={({ pressed }) => [styles.quickTile, pressed && { opacity: 0.78 }]}
             >
               {tile.kind === 'playlist' && tile.name.toLowerCase() === 'ulubione' && !tile.cover ? (
-                <LinearGradient colors={[accent, '#4c1d95']} style={styles.favTileThumb}>
-                  <Heart size={20} color="#ffffff" fill="#ffffff" />
+                <LinearGradient colors={['#FA243C', '#9D174D']} style={styles.quickFavCover}>
+                  <Heart size={18} color="#ffffff" fill="#ffffff" />
                 </LinearGradient>
               ) : (
                 <TrackCover
                   uri={tile.kind === 'playlist' ? tile.cover : undefined}
-                  query={tile.kind === 'track' ? tile.query : tile.kind === 'mix' ? tile.artist : undefined}
+                  query={
+                    tile.kind === 'track'
+                      ? tile.query
+                      : tile.kind === 'mix'
+                        ? tile.coverQuery
+                        : undefined
+                  }
                   size={52}
-                  radius={10}
+                  radius={9}
                 />
               )}
-              <View style={{ flex: 1 }}>
-                <Text style={styles.quickTitle} numberOfLines={1}>{tile.title}</Text>
-                <Text style={styles.quickSub} numberOfLines={1}>{tile.sub}</Text>
+              <View style={styles.quickMeta}>
+                <Text style={styles.quickTitle} numberOfLines={1}>
+                  {tile.title}
+                </Text>
+                <Text style={styles.quickSub} numberOfLines={1}>
+                  {tile.sub}
+                </Text>
               </View>
             </Pressable>
           ))}
         </View>
       ) : null}
 
-      {filter === 'all' || filter === 'mixes' ? (
+      {/* Przygotowane dla Ciebie — 1:1 Desktop Daily Mixes */}
+      {(filter === 'all' || filter === 'mixes') && dailyMixes.length > 0 ? (
         <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Radio size={17} color={accent} />
-            <Text style={styles.sectionTitle}>Daily Mixy dla Ciebie</Text>
+          <View style={styles.sectionHead}>
+            <Text style={styles.sectionTitle}>Przygotowane dla Ciebie</Text>
+            <Text style={styles.sectionHint}>Mixy Dnia</Text>
           </View>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.hScroll}>
             {dailyMixes.map((mix, i) => {
               const c = DAILY_COLORS[i % DAILY_COLORS.length];
               return (
-                <Pressable key={`${mix.artist}_${i}`} onPress={() => pushScreen({ kind: 'artist', name: mix.artist })} style={styles.mixCard}>
-                  <LinearGradient colors={[toColorWithAlpha(c, 0.42), '#16161b']} style={styles.mixGradient}>
-                    <TrackCover query={mix.cover_query || mix.artist} size={130} radius={12} />
-                    <View style={[styles.mixTag, { backgroundColor: c }]}>
-                      <Text style={styles.mixTagText}>MIX {i + 1}</Text>
+                <Pressable
+                  key={`${mix.artist}_${i}`}
+                  onPress={() => playDailyMix(mix)}
+                  style={({ pressed }) => [styles.mixCard, pressed && { opacity: 0.85 }]}
+                >
+                  <LinearGradient
+                    colors={[toColorWithAlpha(c, 0.28), 'rgba(20,20,25,0.92)']}
+                    style={styles.mixGradient}
+                  >
+                    <View style={styles.mixTopBar}>
+                      <View style={[styles.mixBadge, { backgroundColor: toColorWithAlpha(c, 0.24) }]}>
+                        <Text style={[styles.mixBadgeText, { color: c }]}>MIKS #{i + 1}</Text>
+                      </View>
                     </View>
-                    <Text style={styles.cardTitle} numberOfLines={1}>{mix.artist}</Text>
-                    <Text style={styles.cardSub} numberOfLines={2}>{mix.subtitle || `Najlepsze kawałki ${mix.artist}`}</Text>
-                    <Pressable
-                      onPress={() => void playTrack(`${mix.artist} top hits`, [`${mix.artist} top hits`], `Mix: ${mix.artist}`)}
-                      style={[styles.miniFab, { backgroundColor: accent }]}
-                    >
-                      <Play size={16} color="#ffffff" fill="#ffffff" style={{ marginLeft: 2 }} />
-                    </Pressable>
+
+                    <View style={styles.mixCoverWrap}>
+                      <TrackCover query={mix.cover_query || mix.artist} size={136} radius={12} />
+                      <View style={[styles.mixPlayFab, { backgroundColor: c }]}>
+                        <Play size={14} color="#ffffff" fill="#ffffff" style={{ marginLeft: 1 }} />
+                      </View>
+                    </View>
+
+                    <Text style={styles.cardTitle} numberOfLines={1}>
+                      {mix.title || `Daily Mix: ${mix.artist}`}
+                    </Text>
+                    <Text style={styles.cardSub} numberOfLines={2}>
+                      {mix.subtitle || `Najlepsze utwory w klimacie ${mix.artist}`}
+                    </Text>
                   </LinearGradient>
+                  <View style={[styles.mixBottomStrip, { backgroundColor: c }]} />
                 </Pressable>
               );
             })}
@@ -215,29 +295,41 @@ export function HomeScreen() {
         </View>
       ) : null}
 
-      {filter === 'all' || filter === 'smart' ? (
+      {/* Inteligentne składanki — 1:1 Desktop Smart Playlists */}
+      {(filter === 'all' || filter === 'smart') && smartPlaylists.length > 0 ? (
         <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Sparkles size={17} color={accent} />
-            <Text style={styles.sectionTitle}>Wybrane dla Ciebie</Text>
+          <View style={styles.sectionHead}>
+            <Text style={styles.sectionTitle}>Inteligentne składanki</Text>
+            <Text style={styles.sectionHint}>Auto-mix</Text>
           </View>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.hScroll}>
             {smartPlaylists.map((sp) => (
               <Pressable
                 key={sp.id}
                 onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                   const first = sp.queries[0];
                   if (first) void playTrack(first, sp.queries, sp.title);
                 }}
-                style={styles.smartCard}
+                style={({ pressed }) => [styles.smartCard, pressed && { opacity: 0.85 }]}
               >
-                <LinearGradient colors={[toColorWithAlpha(sp.colors[0], 0.48), sp.colors[1]]} style={styles.smartInner}>
-                  <Text style={styles.smartBadge}>{sp.badge}</Text>
-                  <Text style={styles.smartTitle} numberOfLines={2}>{sp.title}</Text>
-                  <Text style={styles.smartSub} numberOfLines={2}>{sp.subtitle}</Text>
-                  <View style={styles.smartPlayRow}>
-                    <Play size={14} color="#ffffff" fill="#ffffff" />
-                    <Text style={styles.smartPlayText}>Odtwórz ({Math.max(1, sp.queries.length)})</Text>
+                <LinearGradient
+                  colors={[toColorWithAlpha(sp.colors[0], 0.42), 'rgba(20,20,25,0.95)']}
+                  style={styles.smartInner}
+                >
+                  <View style={styles.smartHeaderRow}>
+                    <TrackCover query={sp.queries[0] || sp.title} size={46} radius={9} />
+                    <View style={[styles.smartBadgePill, { backgroundColor: toColorWithAlpha(sp.colors[0], 0.25) }]}>
+                      <Text style={styles.smartBadgeText}>{sp.badge}</Text>
+                    </View>
+                  </View>
+                  <View>
+                    <Text style={styles.smartTitle} numberOfLines={2}>
+                      {sp.title}
+                    </Text>
+                    <Text style={styles.smartSub} numberOfLines={2}>
+                      {sp.subtitle}
+                    </Text>
                   </View>
                 </LinearGradient>
               </Pressable>
@@ -246,80 +338,128 @@ export function HomeScreen() {
         </View>
       ) : null}
 
+      {/* Nadchodzące premiery */}
       {filter === 'all' ? (
         <View style={styles.section}>
-          <View style={[styles.sectionHeader, { justifyContent: 'space-between' }]}>
-            <Text style={styles.sectionTitle}>Nadchodzące premiery</Text>
-            <Pressable onPress={() => setAddCountdownOpen(true)} style={styles.addCdBtn}>
-              <Plus size={14} color="#ffffff" />
-              <Text style={styles.addCdText}>Dodaj</Text>
+          <View style={styles.sectionHead}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+              <Radio size={15} color={accent} />
+              <Text style={styles.sectionTitle}>Nadchodzące premiery</Text>
+            </View>
+            <Pressable
+              onPress={() => setAddCountdownOpen(true)}
+              style={[styles.miniAddBtn, { backgroundColor: toColorWithAlpha(accent, 0.16) }]}
+            >
+              <Plus size={13} color={accent} />
+              <Text style={[styles.miniAddText, { color: accent }]}>Dodaj</Text>
             </Pressable>
           </View>
+
           {upcomingReleases.length > 0 ? (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.hScroll, { marginTop: 10 }]}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.hScroll}>
               {upcomingReleases.map((rel) => {
                 const daysLeft = Math.max(0, Math.ceil((rel.release_ts - Date.now() / 1000) / 86400));
                 return (
-                  <Pressable key={rel.release_id} onPress={() => pushScreen({ kind: 'artist', name: rel.artist })} style={styles.releaseCard}>
+                  <Pressable
+                    key={rel.release_id}
+                    onPress={() => pushScreen({ kind: 'artist', name: rel.artist })}
+                    style={styles.releaseCard}
+                  >
                     <Text style={[styles.releaseBadge, { color: accent }]}>
                       {daysLeft === 0 ? 'DZISIAJ' : `ZA ${daysLeft} DNI`} • {rel.record_type.toUpperCase()}
                     </Text>
-                    <Text style={styles.cardTitle} numberOfLines={1}>{rel.title}</Text>
-                    <Text style={styles.cardSub} numberOfLines={1}>{rel.artist} • {rel.release_date}</Text>
+                    <Text style={styles.cardTitle} numberOfLines={1}>
+                      {rel.title}
+                    </Text>
+                    <Text style={styles.cardSub} numberOfLines={1}>
+                      {rel.artist} • {rel.release_date}
+                    </Text>
                   </Pressable>
                 );
               })}
             </ScrollView>
           ) : (
-            <Text style={[styles.cardSub, { marginTop: 6 }]}>Dodaj własne odliczanie albo obserwuj ulubionych artystów.</Text>
+            <View style={styles.emptyNotice}>
+              <Text style={styles.cardSub}>
+                Śledź artystów lub dodaj własne odliczanie premiery.
+              </Text>
+            </View>
           )}
         </View>
       ) : null}
 
+      {/* Ulubieni wykonawcy */}
       {filter === 'all' && topArtists.length > 0 ? (
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Twoi ulubieni artyści</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.hScroll, { marginTop: 10 }]}>
+          <Text style={styles.sectionTitle}>Twoi ulubieni wykonawcy</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.hScroll}>
             {topArtists.map((art) => (
-              <Pressable key={art.artist} onPress={() => pushScreen({ kind: 'artist', name: art.artist })} style={styles.artistBubble}>
-                <TrackCover query={art.artist} size={86} radius={43} />
-                <Text style={styles.artistBubbleName} numberOfLines={1}>{art.artist}</Text>
-                <Text style={styles.artistBubbleCount}>{art.count} odtw.</Text>
+              <Pressable
+                key={art.artist}
+                onPress={() => pushScreen({ kind: 'artist', name: art.artist })}
+                style={styles.artistBubble}
+              >
+                <TrackCover query={`${art.artist} top`} size={76} radius={38} />
+                <Text style={styles.artistName} numberOfLines={1}>
+                  {art.artist}
+                </Text>
+                <Text style={styles.artistPlays}>{art.count} odtw.</Text>
               </Pressable>
             ))}
           </ScrollView>
         </View>
       ) : null}
 
-      {filter === 'library' ? (
+      {/* Twoje playlisty */}
+      {filter === 'library' && playlists.length > 0 ? (
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Twoje playlisty</Text>
-          <View style={{ marginTop: 10, gap: 8 }}>
-            {playlists.map((pl) => (
-              <Pressable key={pl.name} onPress={() => pushScreen({ kind: 'playlist', name: pl.name })} style={styles.libRowCard}>
-                <TrackCover uri={pl.cover_data} size={48} radius={10} />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.cardTitle}>{pl.name}</Text>
-                  <Text style={styles.cardSub}>{pl.count} utworów</Text>
-                </View>
-                <Pressable onPress={() => void playPlaylist(pl.name, false)} style={styles.headerIconBtn}>
-                  <Play size={18} color="#ffffff" fill="#ffffff" />
+          <View style={styles.libGroupCard}>
+            {playlists.map((pl, idx) => (
+              <React.Fragment key={pl.name}>
+                {idx > 0 ? <View style={styles.libDivider} /> : null}
+                <Pressable
+                  onPress={() => pushScreen({ kind: 'playlist', name: pl.name })}
+                  style={styles.libRowCard}
+                >
+                  <TrackCover
+                    uri={pl.cover_data}
+                    query={pl.songs[0] ? parseTrackDisplay(pl.songs[0]).query : undefined}
+                    size={46}
+                    radius={9}
+                  />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.cardTitle} numberOfLines={1}>
+                      {pl.name}
+                    </Text>
+                    <Text style={styles.cardSub}>{pl.count} utw.</Text>
+                  </View>
+                  <Pressable
+                    onPress={(e) => {
+                      e.stopPropagation();
+                      void playPlaylist(pl.name, false);
+                    }}
+                    style={[styles.playSmallCircle, { backgroundColor: toColorWithAlpha(accent, 0.16) }]}
+                  >
+                    <Play size={14} color={accent} fill={accent} />
+                  </Pressable>
                 </Pressable>
-              </Pressable>
+              </React.Fragment>
             ))}
           </View>
         </View>
       ) : null}
 
+      {/* Ostatnio słuchane */}
       {filter === 'all' && history.length > 0 ? (
         <View style={styles.section}>
-          <View style={[styles.sectionHeader, { justifyContent: 'space-between' }]}>
+          <View style={styles.sectionHead}>
             <Text style={styles.sectionTitle}>Ostatnio słuchane</Text>
             <Pressable onPress={() => pushScreen({ kind: 'history' })}>
-              <Text style={{ color: accent, fontSize: 13, fontWeight: '700' }}>Zobacz wszystkie</Text>
+              <Text style={[styles.seeAllText, { color: accent }]}>Wszystkie</Text>
             </Pressable>
           </View>
-          <View style={{ marginTop: 8 }}>
+          <View style={styles.recentTrackCard}>
             {history.slice(0, 6).map((q, idx) => (
               <TrackRow
                 key={`${q}_${idx}`}
@@ -331,66 +471,351 @@ export function HomeScreen() {
           </View>
         </View>
       ) : null}
+
+      <View style={{ height: 95 }} />
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  scrollContent: { paddingBottom: 155 },
-  topRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 8, paddingBottom: 12 },
-  brandTag: { color: '#a1a1aa', fontSize: 10.5, fontWeight: '800', letterSpacing: 1.4 },
-  greeting: { color: '#ffffff', fontSize: 26, fontWeight: '900', letterSpacing: -0.6 },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  headerIconBtn: { padding: 8, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.07)' },
-  chipRow: { paddingHorizontal: 16, gap: 8, marginBottom: 12 },
-  chip: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.09)' },
-  chipText: { color: '#e4e4e7', fontSize: 13, fontWeight: '700' },
-  wrappedBannerWrap: { marginHorizontal: 14, marginBottom: 12, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
-  wrappedBanner: { flexDirection: 'row', alignItems: 'center', padding: 14, gap: 12 },
-  wrappedTag: { fontSize: 10.5, fontWeight: '900', letterSpacing: 1.1 },
-  wrappedTitle: { color: '#ffffff', fontSize: 16.5, fontWeight: '900', marginTop: 2 },
-  wrappedSub: { color: '#e4e4e7', fontSize: 12, marginTop: 2 },
-  wrappedIconBox: { width: 42, height: 42, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  quickGrid: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 14, gap: 8 },
-  quickCard: {
+  scrollContent: {
+    paddingHorizontal: 16,
+    paddingTop: 10,
+  },
+  topRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  brandTag: {
+    color: '#a1a1aa',
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 1.4,
+    textTransform: 'uppercase',
+  },
+  greeting: {
+    color: '#ffffff',
+    fontSize: 27,
+    fontWeight: '900',
+    letterSpacing: -0.6,
+  },
+  headerIcons: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  headerIconBtn: {
+    width: 35,
+    height: 35,
+    borderRadius: 17.5,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.07)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chipRow: {
+    gap: 8,
+  },
+  chip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  chipText: {
+    color: '#e4e4e7',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  wrappedWrap: {
+    marginBottom: 16,
+  },
+  wrappedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 15,
+    borderRadius: 18,
+    borderWidth: 1,
+  },
+  wrappedKickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 2,
+  },
+  wrappedKicker: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 1.1,
+  },
+  wrappedTitle: {
+    color: '#ffffff',
+    fontSize: 17.5,
+    fontWeight: '900',
+  },
+  wrappedSub: {
+    color: '#d4d4d8',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  wrappedPill: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+  },
+  wrappedPillText: {
+    color: '#ffffff',
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  quickGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 22,
+  },
+  quickTile: {
     width: '48.7%',
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.07)',
-    borderRadius: 12,
-    overflow: 'hidden',
-    paddingRight: 8,
-    gap: 9,
+    gap: 10,
+    padding: 7,
+    borderRadius: 13,
+    backgroundColor: 'rgba(24,24,29,0.78)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
+    borderColor: 'rgba(255,255,255,0.08)',
   },
-  favTileThumb: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center' },
-  quickTitle: { color: '#ffffff', fontSize: 13, fontWeight: '700' },
-  quickSub: { color: '#a1a1aa', fontSize: 11 },
-  section: { marginTop: 22, paddingHorizontal: 16 },
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  sectionTitle: { color: '#ffffff', fontSize: 19, fontWeight: '800', letterSpacing: -0.3 },
-  hScroll: { gap: 12, paddingTop: 10, paddingRight: 16 },
-  mixCard: { width: 156, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)' },
-  mixGradient: { padding: 12, minHeight: 218 },
-  mixTag: { position: 'absolute', top: 18, left: 18, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
-  mixTagText: { color: '#ffffff', fontSize: 10, fontWeight: '900' },
-  cardTitle: { color: '#ffffff', fontSize: 14.5, fontWeight: '800', marginTop: 10 },
-  cardSub: { color: '#a1a1aa', fontSize: 12, marginTop: 2 },
-  miniFab: { position: 'absolute', right: 14, top: 108, width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', elevation: 4 },
-  smartCard: { width: 215, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.09)' },
-  smartInner: { padding: 14, minHeight: 138, justifyContent: 'space-between' },
-  smartBadge: { color: 'rgba(255,255,255,0.8)', fontSize: 10.5, fontWeight: '800', letterSpacing: 1 },
-  smartTitle: { color: '#ffffff', fontSize: 17, fontWeight: '900', marginTop: 4 },
-  smartSub: { color: '#d4d4d8', fontSize: 12, marginTop: 2 },
-  smartPlayRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10 },
-  smartPlayText: { color: '#ffffff', fontSize: 12.5, fontWeight: '800' },
-  addCdBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.09)' },
-  addCdText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
-  releaseCard: { width: 195, padding: 13, borderRadius: 14, backgroundColor: 'rgba(24,24,29,0.9)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)' },
-  releaseBadge: { fontSize: 10.5, fontWeight: '800', letterSpacing: 0.7 },
-  artistBubble: { width: 96, alignItems: 'center' },
-  artistBubbleName: { color: '#ffffff', fontSize: 12.5, fontWeight: '700', marginTop: 7 },
-  artistBubbleCount: { color: '#71717a', fontSize: 11 },
-  libRowCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 10, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.06)' },
+  quickFavCover: {
+    width: 52,
+    height: 52,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickMeta: {
+    flex: 1,
+    minWidth: 0,
+  },
+  quickTitle: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  quickSub: {
+    color: '#a1a1aa',
+    fontSize: 11,
+    marginTop: 2,
+  },
+  section: {
+    marginBottom: 22,
+  },
+  sectionHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 11,
+  },
+  sectionTitle: {
+    color: '#ffffff',
+    fontSize: 19,
+    fontWeight: '900',
+    letterSpacing: -0.35,
+    marginBottom: 4,
+  },
+  sectionHint: {
+    color: '#71717a',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  seeAllText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  hScroll: {
+    gap: 12,
+  },
+  mixCard: {
+    width: 164,
+    borderRadius: 17,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.09)',
+  },
+  mixGradient: {
+    padding: 12,
+    paddingBottom: 10,
+  },
+  mixTopBar: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    marginBottom: 6,
+  },
+  mixBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  mixBadgeText: {
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.7,
+  },
+  mixCoverWrap: {
+    position: 'relative',
+    marginBottom: 10,
+  },
+  mixPlayFab: {
+    position: 'absolute',
+    right: 6,
+    bottom: 6,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.4,
+    shadowRadius: 6,
+  },
+  mixBottomStrip: {
+    height: 3.5,
+    width: '100%',
+  },
+  cardTitle: {
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  cardSub: {
+    color: '#a1a1aa',
+    fontSize: 11.5,
+    marginTop: 2,
+    lineHeight: 16,
+  },
+  smartCard: {
+    width: 192,
+    borderRadius: 17,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.09)',
+  },
+  smartInner: {
+    height: 152,
+    padding: 13,
+    justifyContent: 'space-between',
+  },
+  smartHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  smartBadgePill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  smartBadgeText: {
+    color: '#ffffff',
+    fontSize: 9.5,
+    fontWeight: '900',
+    letterSpacing: 0.7,
+  },
+  smartTitle: {
+    color: '#ffffff',
+    fontSize: 15.5,
+    fontWeight: '900',
+    letterSpacing: -0.2,
+  },
+  smartSub: {
+    color: 'rgba(255,255,255,0.72)',
+    fontSize: 11.5,
+    marginTop: 3,
+  },
+  miniAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  miniAddText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  releaseCard: {
+    width: 210,
+    padding: 13,
+    borderRadius: 16,
+    backgroundColor: 'rgba(24,24,29,0.78)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    gap: 4,
+  },
+  releaseBadge: {
+    fontSize: 10.5,
+    fontWeight: '900',
+    letterSpacing: 0.6,
+  },
+  emptyNotice: {
+    padding: 14,
+    borderRadius: 14,
+    backgroundColor: 'rgba(24,24,29,0.68)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.07)',
+  },
+  artistBubble: {
+    alignItems: 'center',
+    width: 90,
+    gap: 6,
+  },
+  artistName: {
+    color: '#ffffff',
+    fontSize: 12.5,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  artistPlays: {
+    color: '#71717a',
+    fontSize: 11,
+  },
+  libGroupCard: {
+    borderRadius: 18,
+    backgroundColor: 'rgba(24,24,29,0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    overflow: 'hidden',
+  },
+  libDivider: {
+    height: 1,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    marginLeft: 68,
+  },
+  libRowCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 10,
+  },
+  playSmallCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recentTrackCard: {
+    borderRadius: 18,
+    backgroundColor: 'rgba(24,24,29,0.68)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    padding: 6,
+  },
 });

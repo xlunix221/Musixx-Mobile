@@ -3,24 +3,26 @@ import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { BlurView } from 'expo-blur';
-import { Home, Library, Search, Users } from 'lucide-react-native';
+import * as Haptics from 'expo-haptics';
+import { Home, Library, Search, Settings, Users } from 'lucide-react-native';
 import { ActionModals } from './src/components/ActionModals';
 import { AmbientBackground } from './src/components/AmbientBackground';
 import { JamInviteBanner } from './src/components/JamInviteBanner';
 import { MiniPlayer } from './src/components/MiniPlayer';
+import { TrackActionSheet } from './src/components/TrackActionSheet';
 import { AlbumDetailScreen, ArtistDetailScreen } from './src/screens/ArtistAlbumScreens';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { LibraryScreen } from './src/screens/LibraryScreen';
 import { NowPlayingModal } from './src/screens/NowPlayingModal';
 import { PlaylistDetailScreen } from './src/screens/PlaylistDetailScreen';
 import { SearchScreen } from './src/screens/SearchScreen';
+import { SettingsScreen } from './src/screens/SettingsScreen';
 import { SocialScreen } from './src/screens/SocialScreen';
 import { WrappedModal } from './src/screens/WrappedModal';
 import {
   HistoryScreen,
   ProfileScreen,
   ReplayScreen,
-  SettingsScreen,
   TrashScreen,
 } from './src/screens/UtilityScreens';
 import { useMusiXXStore } from './src/store/useMusiXXStore';
@@ -30,9 +32,11 @@ function MusiXXShell() {
   const activeTab = useMusiXXStore((s) => s.activeTab);
   const subStack = useMusiXXStore((s) => s.subStack);
   const accent = useMusiXXStore((s) => s.settings.accent_color || '#E0315B');
+  const panelOpacity = useMusiXXStore((s) => s.settings.panel_opacity ?? 76);
   const toast = useMusiXXStore((s) => s.toast);
   const bootApp = useMusiXXStore((s) => s.bootApp);
   const setTab = useMusiXXStore((s) => s.setTab);
+  const clearSubStack = useMusiXXStore((s) => s.clearSubStack);
   const popScreen = useMusiXXStore((s) => s.popScreen);
 
   useEffect(() => {
@@ -46,14 +50,21 @@ function MusiXXShell() {
     return () => sub.remove();
   }, [popScreen]);
 
-  const topSub = subStack[subStack.length - 1];
+  const topSub = subStack.length > 0 ? subStack[subStack.length - 1] : null;
 
   const renderContent = () => {
     if (topSub) {
       if (topSub.kind === 'playlist') return <PlaylistDetailScreen name={topSub.name} />;
       if (topSub.kind === 'artist') return <ArtistDetailScreen name={topSub.name} />;
       if (topSub.kind === 'album') {
-        return <AlbumDetailScreen id={topSub.id} title={topSub.title} artist={topSub.artist} cover={topSub.cover} />;
+        return (
+          <AlbumDetailScreen
+            id={topSub.id}
+            title={topSub.title}
+            artist={topSub.artist}
+            cover={topSub.cover}
+          />
+        );
       }
       if (topSub.kind === 'history') return <HistoryScreen />;
       if (topSub.kind === 'replay') return <ReplayScreen discordId={topSub.discordId} />;
@@ -65,6 +76,7 @@ function MusiXXShell() {
     if (activeTab === 'search') return <SearchScreen />;
     if (activeTab === 'library') return <LibraryScreen />;
     if (activeTab === 'social') return <SocialScreen />;
+    if (activeTab === 'settings') return <SettingsScreen />;
     return <HomeScreen />;
   };
 
@@ -72,15 +84,18 @@ function MusiXXShell() {
     { id: 'home', label: 'Start', Icon: Home },
     { id: 'search', label: 'Szukaj', Icon: Search },
     { id: 'library', label: 'Biblioteka', Icon: Library },
-    { id: 'social', label: 'Jam & Ludzie', Icon: Users },
+    { id: 'social', label: 'Jam', Icon: Users },
+    { id: 'settings', label: 'Ustawienia', Icon: Settings },
   ];
+
+  const dockAlpha = Math.max(0.55, Math.min(0.96, panelOpacity / 100));
 
   return (
     <View style={styles.root}>
       <StatusBar style="light" />
       <AmbientBackground />
 
-      <SafeAreaView style={{ flex: 1 }} edges={['top']}>
+      <SafeAreaView style={styles.safe} edges={['top']}>
         <JamInviteBanner />
         <View style={{ flex: 1 }}>{renderContent()}</View>
       </SafeAreaView>
@@ -89,27 +104,50 @@ function MusiXXShell() {
         <View
           pointerEvents="none"
           style={[
-            styles.toastWrap,
+            styles.toastPill,
             toast.type === 'error' && { borderColor: '#ef4444' },
+            toast.type === 'warning' && { borderColor: '#f59e0b' },
             toast.type === 'accent' && { borderColor: accent },
           ]}
         >
-          <Text style={styles.toastText}>{toast.text}</Text>
+          <Text style={styles.toastText} numberOfLines={2}>
+            {toast.text}
+          </Text>
         </View>
       ) : null}
 
-      {/* Floating MiniPlayer + Bottom Tab Dock */}
-      <View style={styles.bottomDock}>
+      <View style={styles.bottomArea}>
         <MiniPlayer />
-        <SafeAreaView edges={['bottom']} style={styles.tabBarShell}>
-          <BlurView intensity={75} tint="dark" style={StyleSheet.absoluteFill} />
-          <View style={styles.tabBarRow}>
+
+        <SafeAreaView
+          edges={['bottom']}
+          style={[
+            styles.tabDockWrap,
+            { backgroundColor: `rgba(14, 14, 18, ${dockAlpha.toFixed(2)})` },
+          ]}
+        >
+          <BlurView intensity={65} tint="dark" style={StyleSheet.absoluteFill} />
+          <View style={styles.tabDock}>
             {tabs.map(({ id, label, Icon }) => {
               const active = !topSub && activeTab === id;
               return (
-                <Pressable key={id} onPress={() => setTab(id)} style={styles.tabItem}>
-                  <Icon size={21} color={active ? accent : '#a1a1aa'} />
-                  <Text style={[styles.tabLabel, active && { color: accent }]}>{label}</Text>
+                <Pressable
+                  key={id}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    if (activeTab === id) clearSubStack();
+                    else setTab(id);
+                  }}
+                  style={styles.tabBtn}
+                >
+                  <Icon
+                    size={21}
+                    color={active ? accent : '#a1a1aa'}
+                    strokeWidth={active ? 2.4 : 1.9}
+                  />
+                  <Text style={[styles.tabLabel, active && { color: accent }]} numberOfLines={1}>
+                    {label}
+                  </Text>
                 </Pressable>
               );
             })}
@@ -120,6 +158,7 @@ function MusiXXShell() {
       <NowPlayingModal />
       <WrappedModal />
       <ActionModals />
+      <TrackActionSheet />
     </View>
   );
 }
@@ -135,26 +174,50 @@ export default function App() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#000000',
+    backgroundColor: '#09090b',
   },
-  bottomDock: {
+  safe: {
+    flex: 1,
+  },
+  toastPill: {
     position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
+    top: 56,
+    alignSelf: 'center',
+    maxWidth: '88%',
+    backgroundColor: 'rgba(18, 18, 22, 0.94)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 999,
+    zIndex: 999,
+    shadowColor: '#000',
+    shadowOpacity: 0.45,
+    shadowRadius: 12,
   },
-  tabBarShell: {
+  toastText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  bottomArea: {
+    justifyContent: 'flex-end',
+  },
+  tabDockWrap: {
+    overflow: 'hidden',
     borderTopWidth: 1,
     borderTopColor: 'rgba(255,255,255,0.08)',
-    backgroundColor: 'rgba(10, 10, 14, 0.85)',
-    overflow: 'hidden',
   },
-  tabBarRow: {
+  tabDock: {
     flexDirection: 'row',
-    paddingVertical: 7,
-    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    paddingTop: 8,
+    paddingBottom: 6,
+    paddingHorizontal: 4,
   },
-  tabItem: {
+  tabBtn: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
@@ -165,23 +228,5 @@ const styles = StyleSheet.create({
     color: '#a1a1aa',
     fontSize: 10.5,
     fontWeight: '700',
-  },
-  toastWrap: {
-    position: 'absolute',
-    top: 58,
-    alignSelf: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 9,
-    borderRadius: 999,
-    backgroundColor: 'rgba(20, 20, 26, 0.96)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.16)',
-    maxWidth: '88%',
-  },
-  toastText: {
-    color: '#ffffff',
-    fontSize: 13,
-    fontWeight: '700',
-    textAlign: 'center',
   },
 });

@@ -302,7 +302,7 @@ export function ActionModals() {
                 </View>
               </View>
               {activeQuote ? <Text style={styles.quotePreview}>„{activeQuote}”</Text> : null}
-              <Text style={[styles.brandFoot, { color: accent }]}>MusiXX Studio</Text>
+              <Text style={[styles.brandFoot, { color: accent }]}>MusiXX</Text>
             </LinearGradient>
 
             {lyricLines.length > 0 ? (

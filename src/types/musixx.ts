@@ -1,4 +1,4 @@
-export type MobileTabId = 'home' | 'search' | 'library' | 'social';
+export type MobileTabId = 'home' | 'search' | 'library' | 'social' | 'settings';
 
 export type SubScreen =
   | { kind: 'playlist'; name: string }

@@ -3,8 +3,8 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import { Heart, Pause, Play, Radio, SkipForward } from 'lucide-react-native';
-import { getSongQueryStr } from '../lib/format';
 import { toColorWithAlpha } from '../lib/color';
+import { getSongQueryStr } from '../lib/format';
 import { useMusiXXStore } from '../store/useMusiXXStore';
 import { TrackCover } from './TrackCover';
 
@@ -18,20 +18,22 @@ export function MiniPlayer() {
   const positionSec = useMusiXXStore((s) => s.positionSec);
   const durationSec = useMusiXXStore((s) => s.durationSec);
   const accent = useMusiXXStore((s) => s.settings.accent_color || '#E0315B');
+  const panelOpacity = useMusiXXStore((s) => s.settings.panel_opacity ?? 76);
   const playlists = useMusiXXStore((s) => s.playlists);
   const jamSession = useMusiXXStore((s) => s.jamSession);
+
   const togglePlayPause = useMusiXXStore((s) => s.togglePlayPause);
   const nextTrack = useMusiXXStore((s) => s.nextTrack);
   const toggleFavorite = useMusiXXStore((s) => s.toggleFavorite);
   const setNowPlayingOpen = useMusiXXStore((s) => s.setNowPlayingOpen);
 
-  if (!currentQuery) return null;
+  if (!currentQuery && !currentTitle) return null;
 
+  const qLower = currentQuery.toLowerCase();
   const favPl = playlists.find((p) => p.name.toLowerCase() === 'ulubione');
-  const isFav = Boolean(
-    favPl?.songs.some((s) => getSongQueryStr(s).toLowerCase() === currentQuery.toLowerCase()),
-  );
-  const progress = durationSec > 0 ? Math.min(1, Math.max(0, positionSec / durationSec)) : 0;
+  const isFav = Boolean(favPl?.songs.some((x) => getSongQueryStr(x).toLowerCase() === qLower));
+  const progress = durationSec > 0 ? Math.max(0, Math.min(1, positionSec / durationSec)) : 0;
+  const surfaceAlpha = Math.max(0.45, Math.min(0.95, panelOpacity / 100));
 
   return (
     <Pressable
@@ -39,63 +41,69 @@ export function MiniPlayer() {
       style={[
         styles.outer,
         {
-          borderColor: jamSession?.active ? toColorWithAlpha(accent, 0.55) : 'rgba(255,255,255,0.12)',
+          borderColor: toColorWithAlpha(accent, 0.28),
+          backgroundColor: `rgba(20, 20, 26, ${surfaceAlpha.toFixed(2)})`,
         },
       ]}
     >
-      <BlurView intensity={65} tint="dark" style={StyleSheet.absoluteFill} />
+      <BlurView intensity={55} tint="dark" style={StyleSheet.absoluteFill} />
+
       <View style={styles.inner}>
-        <TrackCover uri={currentCover} query={currentQuery} size={44} radius={8} />
+        <TrackCover uri={currentCover} query={currentQuery} size={44} radius={10} />
 
         <View style={styles.textWrap}>
           <View style={styles.titleRow}>
-            {jamSession?.active ? <Radio size={12} color={accent} style={{ marginRight: 5 }} /> : null}
+            {jamSession?.active ? (
+              <Radio size={12} color={accent} style={{ marginRight: 5 }} />
+            ) : null}
             <Text style={styles.title} numberOfLines={1}>
               {currentTitle || currentQuery}
             </Text>
           </View>
           <Text style={styles.artist} numberOfLines={1}>
             {currentArtist || 'MusiXX'}
-            {jamSession?.active ? ` • Jam (${jamSession.members?.length || 1})` : ''}
           </Text>
         </View>
 
         <View style={styles.controls}>
           <Pressable
-            onPress={() => {
-              void Haptics.selectionAsync();
+            onPress={(e) => {
+              e.stopPropagation();
+              Haptics.selectionAsync().catch(() => {});
               void toggleFavorite(currentQuery);
             }}
             hitSlop={10}
             style={styles.ctrlBtn}
           >
             <Heart
-              size={19}
+              size={18}
               color={isFav ? accent : '#d4d4d8'}
               fill={isFav ? accent : 'transparent'}
             />
           </Pressable>
 
           <Pressable
-            onPress={() => {
-              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            onPress={(e) => {
+              e.stopPropagation();
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
               void togglePlayPause();
             }}
             hitSlop={8}
-            style={[styles.playPill, { backgroundColor: '#ffffff' }]}
+            style={[styles.playPill, { backgroundColor: accent }]}
           >
             {isLoading ? (
-              <ActivityIndicator size="small" color="#09090b" />
+              <ActivityIndicator size="small" color="#ffffff" />
             ) : isPaused ? (
-              <Play size={18} color="#09090b" fill="#09090b" style={{ marginLeft: 2 }} />
+              <Play size={16} color="#ffffff" fill="#ffffff" style={{ marginLeft: 2 }} />
             ) : (
-              <Pause size={18} color="#09090b" fill="#09090b" />
+              <Pause size={16} color="#ffffff" fill="#ffffff" />
             )}
           </Pressable>
 
           <Pressable
-            onPress={() => {
-              void Haptics.selectionAsync();
+            onPress={(e) => {
+              e.stopPropagation();
+              Haptics.selectionAsync().catch(() => {});
               void nextTrack();
             }}
             hitSlop={10}
@@ -120,7 +128,6 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     overflow: 'hidden',
     borderWidth: 1,
-    backgroundColor: 'rgba(20, 20, 26, 0.85)',
   },
   inner: {
     flexDirection: 'row',

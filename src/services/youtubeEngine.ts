@@ -725,6 +725,39 @@ export async function cacheAudioStreamToFile(
   return target.uri;
 }
 
+export function getStreamCacheStats(): { fileCount: number; totalBytes: number } {
+  try {
+    const dir = new Directory(Paths.cache, 'musixx_stream_cache');
+    if (!dir.exists) return { fileCount: 0, totalBytes: 0 };
+    const entries = dir.list();
+    let totalBytes = 0;
+    let fileCount = 0;
+    for (const item of entries) {
+      if (item instanceof File && item.exists) {
+        fileCount += 1;
+        totalBytes += item.size || 0;
+      }
+    }
+    return { fileCount, totalBytes };
+  } catch {
+    return { fileCount: 0, totalBytes: 0 };
+  }
+}
+
+export function clearStreamCache(): number {
+  try {
+    const dir = new Directory(Paths.cache, 'musixx_stream_cache');
+    const stats = getStreamCacheStats();
+    if (dir.exists) {
+      dir.delete();
+    }
+    STREAM_CACHE.clear();
+    return stats.totalBytes;
+  } catch {
+    return 0;
+  }
+}
+
 export async function fetchRadioRecommendations(seedQuery: string, limit = 8): Promise<string[]> {
   try {
     const resolved = await resolveYouTubeAudioStream(seedQuery);

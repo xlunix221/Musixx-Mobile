@@ -379,8 +379,31 @@ export async function fetchLyricsForTrack(
 
     const searchRes = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanArtist} ${cleanTitle}`)}`);
     if (searchRes.ok) {
-      const list = (await searchRes.json()) as { syncedLyrics?: string; plainLyrics?: string }[];
-      const withSynced = list.find((item) => Boolean(item.syncedLyrics));
+      const list = (await searchRes.json()) as {
+        syncedLyrics?: string;
+        plainLyrics?: string;
+        duration?: number;
+        trackName?: string;
+        artistName?: string;
+      }[];
+      const rankCandidate = (item: { duration?: number; trackName?: string; artistName?: string }) => {
+        const durDiff =
+          durationSec > 10 && typeof item.duration === 'number' && item.duration > 0
+            ? Math.abs(item.duration - durationSec)
+            : 0;
+        const lowT = (item.trackName || '').toLowerCase();
+        const remixPenalty =
+          (lowT.includes('remix') || lowT.includes('live') || lowT.includes('slowed') || lowT.includes('sped up')) &&
+          !cleanTitle.toLowerCase().includes('remix') &&
+          !cleanTitle.toLowerCase().includes('live')
+            ? 120
+            : 0;
+        return durDiff + remixPenalty;
+      };
+      const syncedList = list
+        .filter((item) => Boolean(item.syncedLyrics))
+        .sort((a, b) => rankCandidate(a) - rankCandidate(b));
+      const withSynced = syncedList[0];
       if (withSynced?.syncedLyrics) {
         const lines = parseLrcLines(withSynced.syncedLyrics);
         if (lines.length > 0) {
