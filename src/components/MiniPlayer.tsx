@@ -1,5 +1,5 @@
-import React from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import { Heart, Pause, Play, Radio, SkipForward } from 'lucide-react-native';
@@ -27,6 +27,22 @@ export function MiniPlayer() {
   const toggleFavorite = useMusiXXStore((s) => s.toggleFavorite);
   const setNowPlayingOpen = useMusiXXStore((s) => s.setNowPlayingOpen);
 
+  const trackSwap = useRef(new Animated.Value(1)).current;
+  const prevQuery = useRef(currentQuery);
+
+  useEffect(() => {
+    if (prevQuery.current && prevQuery.current !== currentQuery && currentQuery) {
+      trackSwap.setValue(0);
+      Animated.timing(trackSwap, {
+        toValue: 1,
+        duration: 280,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+    }
+    prevQuery.current = currentQuery;
+  }, [currentQuery, trackSwap]);
+
   if (!currentQuery && !currentTitle) return null;
 
   const qLower = currentQuery.toLowerCase();
@@ -35,35 +51,56 @@ export function MiniPlayer() {
   const progress = durationSec > 0 ? Math.max(0, Math.min(1, positionSec / durationSec)) : 0;
   const surfaceAlpha = Math.max(0.45, Math.min(0.95, panelOpacity / 100));
 
+  const slideX = trackSwap.interpolate({
+    inputRange: [0, 1],
+    outputRange: [12, 0],
+  });
+
   return (
     <Pressable
-      onPress={() => setNowPlayingOpen(true)}
-      style={[
+      onPress={() => {
+        Haptics.selectionAsync().catch(() => {});
+        setNowPlayingOpen(true);
+      }}
+      style={({ pressed }) => [
         styles.outer,
         {
           borderColor: toColorWithAlpha(accent, 0.28),
           backgroundColor: `rgba(20, 20, 26, ${surfaceAlpha.toFixed(2)})`,
+          transform: [{ scale: pressed ? 0.985 : 1 }],
         },
       ]}
     >
       <BlurView intensity={55} tint="dark" style={StyleSheet.absoluteFill} />
 
       <View style={styles.inner}>
-        <TrackCover uri={currentCover} query={currentQuery} size={44} radius={10} />
+        <Animated.View
+          style={{
+            flex: 1,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+            minWidth: 0,
+            opacity: trackSwap,
+            transform: [{ translateX: slideX }],
+          }}
+        >
+          <TrackCover uri={currentCover} query={currentQuery} size={44} radius={10} />
 
-        <View style={styles.textWrap}>
-          <View style={styles.titleRow}>
-            {jamSession?.active ? (
-              <Radio size={12} color={accent} style={{ marginRight: 5 }} />
-            ) : null}
-            <Text style={styles.title} numberOfLines={1}>
-              {currentTitle || currentQuery}
+          <View style={styles.textWrap}>
+            <View style={styles.titleRow}>
+              {jamSession?.active ? (
+                <Radio size={12} color={accent} style={{ marginRight: 5 }} />
+              ) : null}
+              <Text style={styles.title} numberOfLines={1}>
+                {currentTitle || currentQuery}
+              </Text>
+            </View>
+            <Text style={styles.artist} numberOfLines={1}>
+              {currentArtist || 'MusiXX'}
             </Text>
           </View>
-          <Text style={styles.artist} numberOfLines={1}>
-            {currentArtist || 'MusiXX'}
-          </Text>
-        </View>
+        </Animated.View>
 
         <View style={styles.controls}>
           <Pressable

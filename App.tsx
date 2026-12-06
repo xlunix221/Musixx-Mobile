@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { Animated, BackHandler, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { BlurView } from 'expo-blur';
@@ -31,6 +31,7 @@ import type { MobileTabId } from './src/types/musixx';
 function MusiXXShell() {
   const activeTab = useMusiXXStore((s) => s.activeTab);
   const subStack = useMusiXXStore((s) => s.subStack);
+  const nowPlayingOpen = useMusiXXStore((s) => s.nowPlayingOpen);
   const accent = useMusiXXStore((s) => s.settings.accent_color || '#E0315B');
   const panelOpacity = useMusiXXStore((s) => s.settings.panel_opacity ?? 76);
   const toast = useMusiXXStore((s) => s.toast);
@@ -39,9 +40,35 @@ function MusiXXShell() {
   const clearSubStack = useMusiXXStore((s) => s.clearSubStack);
   const popScreen = useMusiXXStore((s) => s.popScreen);
 
+  const routeAnim = useRef(new Animated.Value(1)).current;
+  const shellScale = useRef(new Animated.Value(1)).current;
+  const topSub = subStack.length > 0 ? subStack[subStack.length - 1] : null;
+  const routeKey = topSub
+    ? `${topSub.kind}:${'name' in topSub ? topSub.name : 'title' in topSub ? topSub.title : ''}`
+    : `tab:${activeTab}`;
+
   useEffect(() => {
     void bootApp();
   }, [bootApp]);
+
+  useEffect(() => {
+    routeAnim.setValue(0);
+    Animated.timing(routeAnim, {
+      toValue: 1,
+      duration: 210,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [routeKey, routeAnim]);
+
+  useEffect(() => {
+    Animated.spring(shellScale, {
+      toValue: nowPlayingOpen ? 0.955 : 1,
+      damping: 24,
+      stiffness: 220,
+      useNativeDriver: true,
+    }).start();
+  }, [nowPlayingOpen, shellScale]);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -49,8 +76,6 @@ function MusiXXShell() {
     });
     return () => sub.remove();
   }, [popScreen]);
-
-  const topSub = subStack.length > 0 ? subStack[subStack.length - 1] : null;
 
   const renderContent = () => {
     if (topSub) {
@@ -89,16 +114,72 @@ function MusiXXShell() {
   ];
 
   const dockAlpha = Math.max(0.55, Math.min(0.96, panelOpacity / 100));
+  const routeOpacity = routeAnim.interpolate({ inputRange: [0, 1], outputRange: [0.25, 1] });
+  const routeSlideY = routeAnim.interpolate({ inputRange: [0, 1], outputRange: [8, 0] });
 
   return (
     <View style={styles.root}>
       <StatusBar style="light" />
       <AmbientBackground />
 
-      <SafeAreaView style={styles.safe} edges={['top']}>
-        <JamInviteBanner />
-        <View style={{ flex: 1 }}>{renderContent()}</View>
-      </SafeAreaView>
+      <Animated.View style={{ flex: 1, transform: [{ scale: shellScale }] }}>
+        <SafeAreaView style={styles.safe} edges={['top']}>
+          <JamInviteBanner />
+          <Animated.View
+            style={{
+              flex: 1,
+              opacity: routeOpacity,
+              transform: [{ translateY: routeSlideY }],
+            }}
+          >
+            {renderContent()}
+          </Animated.View>
+        </SafeAreaView>
+
+        <View style={styles.bottomArea}>
+          <MiniPlayer />
+
+          <SafeAreaView
+            edges={['bottom']}
+            style={[
+              styles.tabDockWrap,
+              { backgroundColor: `rgba(14, 14, 18, ${dockAlpha.toFixed(2)})` },
+            ]}
+          >
+            <BlurView intensity={65} tint="dark" style={StyleSheet.absoluteFill} />
+            <View style={styles.tabDock}>
+              {tabs.map(({ id, label, Icon }) => {
+                const active = !topSub && activeTab === id;
+                return (
+                  <Pressable
+                    key={id}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      if (activeTab === id) clearSubStack();
+                      else setTab(id);
+                    }}
+                    style={styles.tabBtn}
+                  >
+                    <Icon
+                      size={21}
+                      color={active ? accent : '#a1a1aa'}
+                      strokeWidth={active ? 2.4 : 1.9}
+                    />
+                    <Text style={[styles.tabLabel, active && { color: accent }]} numberOfLines={1}>
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </SafeAreaView>
+        </View>
+      </Animated.View>
+
+      <NowPlayingModal />
+      <WrappedModal />
+      <ActionModals />
+      <TrackActionSheet />
 
       {toast ? (
         <View
@@ -115,50 +196,6 @@ function MusiXXShell() {
           </Text>
         </View>
       ) : null}
-
-      <View style={styles.bottomArea}>
-        <MiniPlayer />
-
-        <SafeAreaView
-          edges={['bottom']}
-          style={[
-            styles.tabDockWrap,
-            { backgroundColor: `rgba(14, 14, 18, ${dockAlpha.toFixed(2)})` },
-          ]}
-        >
-          <BlurView intensity={65} tint="dark" style={StyleSheet.absoluteFill} />
-          <View style={styles.tabDock}>
-            {tabs.map(({ id, label, Icon }) => {
-              const active = !topSub && activeTab === id;
-              return (
-                <Pressable
-                  key={id}
-                  onPress={() => {
-                    Haptics.selectionAsync().catch(() => {});
-                    if (activeTab === id) clearSubStack();
-                    else setTab(id);
-                  }}
-                  style={styles.tabBtn}
-                >
-                  <Icon
-                    size={21}
-                    color={active ? accent : '#a1a1aa'}
-                    strokeWidth={active ? 2.4 : 1.9}
-                  />
-                  <Text style={[styles.tabLabel, active && { color: accent }]} numberOfLines={1}>
-                    {label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </SafeAreaView>
-      </View>
-
-      <NowPlayingModal />
-      <WrappedModal />
-      <ActionModals />
-      <TrackActionSheet />
     </View>
   );
 }

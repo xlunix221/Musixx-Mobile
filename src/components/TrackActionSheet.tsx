@@ -141,8 +141,9 @@ export function TrackActionSheet() {
               <Pressable
                 onPress={() => {
                   hapticTap();
+                  const q = parsed.query;
                   close();
-                  setSaveSongModalQuery(parsed.query);
+                  setTimeout(() => setSaveSongModalQuery(q), 280);
                 }}
                 style={({ pressed }) => [styles.actionRow, pressed && styles.actionPressed]}
               >

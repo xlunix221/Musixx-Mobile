@@ -13,6 +13,7 @@ import Slider from '@react-native-community/slider';
 import * as Haptics from 'expo-haptics';
 import {
   Award,
+  Bell,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -47,6 +48,13 @@ import {
   getStreamCacheStats,
   resolveYouTubeAudioStream,
 } from '../services/youtubeEngine';
+import {
+  clearAllScheduledReleaseNotifications,
+  getNotificationPermissionStatus,
+  initMobileNotifications,
+  sendLocalNotification,
+  syncReleaseNotifications,
+} from '../services/notifications';
 import { useMusiXXStore } from '../store/useMusiXXStore';
 import { AvatarCircle } from '../components/AvatarCircle';
 import { TrackCover } from '../components/TrackCover';
@@ -103,9 +111,15 @@ export function SettingsScreen() {
   const [testResult, setTestResult] = useState<string | null>(null);
   const [cacheStats, setCacheStats] = useState(() => getStreamCacheStats());
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [notifStatus, setNotifStatus] = useState<'granted' | 'denied' | 'undetermined'>('undetermined');
+  const upcomingReleases = useMusiXXStore((s) => s.upcomingReleases);
 
   const accent = settings.accent_color || '#E0315B';
   const showBack = subStack.some((s) => s.kind === 'settings');
+
+  useEffect(() => {
+    void getNotificationPermissionStatus().then(setNotifStatus);
+  }, [section]);
 
   useEffect(() => {
     if (section === 'storage') {
@@ -400,6 +414,105 @@ export function SettingsScreen() {
                 ) : null}
                 <ChevronRight size={17} color="#52525b" />
               </Pressable>
+            </View>
+
+            <Text style={styles.groupLabel}>Powiadomienia na telefon</Text>
+            <View style={styles.groupCard}>
+              <View style={styles.switchRow}>
+                <View style={styles.flex1}>
+                  <View style={styles.rowCenterGap}>
+                    <Bell size={15} color={accent} />
+                    <Text style={styles.navRowTitle}>Powiadomienia systemowe</Text>
+                  </View>
+                  <Text style={styles.navRowSub}>
+                    Status uprawnień:{' '}
+                    {notifStatus === 'granted'
+                      ? 'Przyznane (aktywne)'
+                      : notifStatus === 'denied'
+                        ? 'Zablokowane w ustawieniach telefonu'
+                        : 'Oczekuje na zgodę'}
+                  </Text>
+                </View>
+                <Switch
+                  value={settings.notifications_enabled !== false}
+                  onValueChange={async (val) => {
+                    await updateSettings({ notifications_enabled: val });
+                    if (val) {
+                      const ok = await initMobileNotifications(true);
+                      setNotifStatus(await getNotificationPermissionStatus());
+                      if (ok && settings.notify_releases !== false) {
+                        void syncReleaseNotifications(upcomingReleases);
+                      }
+                    } else {
+                      void clearAllScheduledReleaseNotifications();
+                    }
+                  }}
+                  trackColor={{ false: 'rgba(255,255,255,0.16)', true: accent }}
+                  thumbColor="#ffffff"
+                />
+              </View>
+
+              <View style={styles.dividerInset} />
+
+              <View style={styles.switchRow}>
+                <View style={styles.flex1}>
+                  <Text style={styles.navRowTitle}>Premiery artystów i odliczania</Text>
+                  <Text style={styles.navRowSub}>Przypomnienie w dniu wydania nowej muzyki</Text>
+                </View>
+                <Switch
+                  value={settings.notify_releases !== false}
+                  disabled={settings.notifications_enabled === false}
+                  onValueChange={(val) => {
+                    void updateSettings({ notify_releases: val });
+                    if (val) void syncReleaseNotifications(upcomingReleases);
+                    else void clearAllScheduledReleaseNotifications();
+                  }}
+                  trackColor={{ false: 'rgba(255,255,255,0.16)', true: accent }}
+                  thumbColor="#ffffff"
+                />
+              </View>
+
+              <View style={styles.dividerInset} />
+
+              <View style={styles.switchRow}>
+                <View style={styles.flex1}>
+                  <Text style={styles.navRowTitle}>Zaproszenia do Jam i znajomi</Text>
+                  <Text style={styles.navRowSub}>Alerty o wspólnym słuchaniu oraz zaproszeniach</Text>
+                </View>
+                <Switch
+                  value={settings.notify_social !== false}
+                  disabled={settings.notifications_enabled === false}
+                  onValueChange={(val) => void updateSettings({ notify_social: val })}
+                  trackColor={{ false: 'rgba(255,255,255,0.16)', true: accent }}
+                  thumbColor="#ffffff"
+                />
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.paddedBlock}>
+                <Pressable
+                  onPress={async () => {
+                    hapticTap();
+                    const ok = await initMobileNotifications(true);
+                    setNotifStatus(await getNotificationPermissionStatus());
+                    if (!ok) {
+                      showToast('Włącz uprawnienia powiadomień w ustawieniach telefonu', 'warning');
+                      return;
+                    }
+                    const sent = await sendLocalNotification({
+                      title: 'MusiXX — Powiadomienia działają!',
+                      body: 'Będziesz dostawać alerty o premierach, Jam na żywo i pobraniach Offline.',
+                      channelId: 'musixx_releases',
+                    });
+                    if (sent) showToast('Wysłano testowe powiadomienie!', 'accent');
+                  }}
+                  style={styles.secondaryBtn}
+                >
+                  <Bell size={15} color="#ffffff" />
+                  <Text style={styles.secondaryBtnText}>Wyślij testowe powiadomienie</Text>
+                </Pressable>
+              </View>
             </View>
           </>
         ) : null}

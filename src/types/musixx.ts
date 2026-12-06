@@ -44,6 +44,9 @@ export interface AppSettings {
   lyrics_blur_inactive: boolean;
   lyrics_word_sync: boolean;
   lyrics_clean_stage: boolean;
+  notifications_enabled?: boolean;
+  notify_releases?: boolean;
+  notify_social?: boolean;
 }
 
 export interface SongEntryObj {

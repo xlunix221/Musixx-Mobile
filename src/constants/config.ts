@@ -34,6 +34,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lyrics_blur_inactive: true,
   lyrics_word_sync: true,
   lyrics_clean_stage: true,
+  notifications_enabled: true,
+  notify_releases: true,
+  notify_social: true,
 };
 
 export const EMPTY_STATS: ListeningStats = {

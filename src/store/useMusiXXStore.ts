@@ -5,6 +5,11 @@ import { buildWrappedViewModel } from '../lib/wrapped';
 import { mobileAudio } from '../services/audioPlayer';
 import { jamRelay } from '../services/jamRelay';
 import {
+  initMobileNotifications,
+  sendLocalNotification,
+  syncReleaseNotifications,
+} from '../services/notifications';
+import {
   collectMonitoredArtists,
   fetchLyricsForTrack,
   fetchSongCover,
@@ -298,6 +303,7 @@ let lastStatsCloudPushMs = 0;
 let jamSyncLock = false;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let autoBackupTimer: ReturnType<typeof setTimeout> | null = null;
+let knownIncomingFriendDids: Set<string> | null = null;
 
 function mergeListeningStats(local: ListeningStats, remote: Partial<ListeningStats> | null | undefined): ListeningStats {
   if (!remote) return local;
@@ -689,6 +695,9 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
       });
 
       await mobileAudio.init();
+      if (loaded.settings.notifications_enabled !== false) {
+        void initMobileNotifications(true);
+      }
       mobileAudio.setStatusListener((st) => {
         const state = get();
         const nowMs = Date.now();
@@ -827,6 +836,14 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
             };
           });
           get().showToast(`${inv.requester_name} prosi o dołączenie do Jam!`, 'accent');
+          const curSett = get().settings;
+          if (curSett.notifications_enabled !== false && curSett.notify_social !== false) {
+            void sendLocalNotification({
+              title: 'Zaproszenie do Jam 🎧',
+              body: `${inv.requester_name} zaprasza Cię do wspólnego słuchania na żywo!`,
+              channelId: 'musixx_social',
+            });
+          }
         },
         onInviteSent: () => get().showToast('Wysłano prośbę o wspólne słuchanie (Jam)', 'accent'),
         onInviteAlreadyPending: () => get().showToast('Prośba o Jam już oczekuje na odpowiedź znajomego', 'neutral'),
@@ -1590,13 +1607,22 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
       const pl = get().playlists.find((p) => p.name === playlistName);
       if (!pl || pl.songs.length === 0) return;
       get().showToast(`Pobieranie „${playlistName}”...`, 'accent');
+      let downloadedCount = 0;
       for (const song of pl.songs) {
         const qKey = getSongQueryStr(song).toLowerCase();
         if (!get().offlineTracks[qKey]) {
           await get().downloadOffline(song);
+          if (get().offlineTracks[qKey]) downloadedCount += 1;
         }
       }
       get().showToast(`Gotowe offline: „${playlistName}”`, 'accent');
+      if (downloadedCount > 0 && get().settings.notifications_enabled !== false) {
+        void sendLocalNotification({
+          title: 'Pobrano playlistę Offline',
+          body: `„${playlistName}” (${downloadedCount} nowych utw.) jest gotowa bez internetu.`,
+          channelId: 'musixx_downloads',
+        });
+      }
     },
 
     removeOffline: async (query) => {
@@ -1718,6 +1744,10 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
           cloudUpcomingReleases: cloudItems,
           upcomingReleases: combined,
         });
+        const settNow = get().settings;
+        if (settNow.notifications_enabled !== false && settNow.notify_releases !== false) {
+          void syncReleaseNotifications(combined);
+        }
         if (manual) {
           get().showToast(
             combined.length > 0
@@ -1807,6 +1837,24 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
         cloudFetchCommunityProfiles(sess),
         cloudFetchFriends(sess),
       ]);
+      const incoming = friends.incoming || [];
+      if (knownIncomingFriendDids !== null) {
+        const newReqs = incoming.filter((r) => !knownIncomingFriendDids!.has(r.friendship_id));
+        const curSett = get().settings;
+        if (
+          newReqs.length > 0 &&
+          curSett.notifications_enabled !== false &&
+          curSett.notify_social !== false
+        ) {
+          const first = newReqs[0];
+          void sendLocalNotification({
+            title: 'Nowe zaproszenie do znajomych',
+            body: `${first.username} chce dodać Cię do znajomych w MusiXX!`,
+            channelId: 'musixx_social',
+          });
+        }
+      }
+      knownIncomingFriendDids = new Set(incoming.map((r) => r.friendship_id));
       set({ communityPlaylists, communityProfiles, friends, communityLoading: false });
     },
 
