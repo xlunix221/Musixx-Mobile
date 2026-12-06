@@ -54,11 +54,14 @@ jobs:
         working-directory: android
         run: ./gradlew assembleRelease
 
+      - name: Rename release APK
+        run: cp android/app/build/outputs/apk/release/app-release.apk MusiXX-Android.apk
+
       - name: Upload MusiXX APK
         uses: actions/upload-artifact@v4
         with:
-          name: MusiXX-Android-APK
-          path: android/app/build/outputs/apk/release/app-release.apk
+          name: MusiXX-Android.apk
+          path: MusiXX-Android.apk
 
   build-ios-ipa:
     name: Build iOS Unsigned IPA (SideStore / AltStore)
@@ -143,10 +146,10 @@ jobs:
           mkdir -p build/Payload
           cp -R build/MusiXX.xcarchive/Products/Applications/MusiXX.app build/Payload/
           cd build
-          zip -qry ../../MusiXX-iOS-unsigned.ipa Payload
+          zip -qry ../../MusiXX-iOS.ipa Payload
 
       - name: Upload MusiXX IPA
         uses: actions/upload-artifact@v4
         with:
-          name: MusiXX-iOS-IPA
-          path: MusiXX-iOS-unsigned.ipa
+          name: MusiXX-iOS.ipa
+          path: MusiXX-iOS.ipa
