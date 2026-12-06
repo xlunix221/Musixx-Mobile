@@ -5,6 +5,7 @@ import { buildWrappedViewModel } from '../lib/wrapped';
 import { mobileAudio } from '../services/audioPlayer';
 import { jamRelay } from '../services/jamRelay';
 import {
+  collectMonitoredArtists,
   fetchLyricsForTrack,
   fetchSongCover,
   fetchUpcomingReleasesForArtists,
@@ -31,6 +32,7 @@ import {
   cloudFetchCommunityProfiles,
   cloudFetchFriends,
   cloudFetchPlaylistById,
+  cloudFetchUpcomingReleases,
   cloudFetchUserProfile,
   cloudLoadUserBackup,
   cloudRemoveFriendship,
@@ -125,6 +127,11 @@ interface MusiXXMobileState {
   dailyMixes: DailyMixItem[];
   smartPlaylists: SmartPlaylistItem[];
   upcomingReleases: UpcomingReleaseItem[];
+  upcomingLoading: boolean;
+  cloudUpcomingReleases: UpcomingReleaseItem[];
+  autoUpcomingReleases: UpcomingReleaseItem[];
+  autoplayEnabled: boolean;
+  autoplayLoading: boolean;
 
   communityPlaylists: CommunityPlaylist[];
   communityProfiles: CommunityProfile[];
@@ -168,6 +175,8 @@ interface MusiXXMobileState {
   seekTo: (sec: number) => Promise<void>;
   toggleShuffle: () => void;
   cycleRepeatMode: () => void;
+  toggleAutoplay: () => void;
+  fillAutoplayQueue: (force?: boolean) => Promise<number>;
   addToQueue: (entry: SongEntry, playNext?: boolean) => void;
   removeFromQueue: (index: number) => void;
   clearQueue: () => void;
@@ -194,6 +203,8 @@ interface MusiXXMobileState {
   clearOfflineCache: () => Promise<void>;
   toggleFollowArtist: (artist: string) => Promise<void>;
   addCustomCountdown: (artist: string, title: string, dateStr: string, type?: string) => Promise<void>;
+  removeCustomCountdown: (releaseId: string) => Promise<void>;
+  refreshUpcomingReleases: (manual?: boolean) => Promise<void>;
 
   loginDiscord: () => Promise<void>;
   loginDiscordManual: (urlOrToken: string) => Promise<boolean>;
@@ -226,6 +237,57 @@ interface MusiXXMobileState {
   setShareCardOpen: (open: boolean) => void;
   setAddCountdownOpen: (open: boolean) => void;
   setTrackMenuTarget: (target: TrackMenuTarget | null) => void;
+}
+
+function normUpcomingKey(raw: string): string {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/\s*-\s*(single|ep|deluxe edition|deluxe)\s*$/i, '')
+    .replace(/[^a-z0-9ąćęłńóśźż]/g, '');
+}
+
+function mergeUpcomingReleasesList(
+  autoDiscovered: UpcomingReleaseItem[],
+  customCountdowns: UpcomingReleaseItem[],
+  cloudGlobal: UpcomingReleaseItem[],
+): UpcomingReleaseItem[] {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const cutoffPastSec = nowSec - 45 * 86400;
+  const merged = new Map<string, UpcomingReleaseItem>();
+
+  const upsert = (raw: UpcomingReleaseItem, asGlobal: boolean, asCustom: boolean) => {
+    if (!raw?.artist || !raw?.title || !raw?.release_ts) return;
+    if (raw.release_ts < cutoffPastSec && !asCustom) return;
+    const key = `${normUpcomingKey(raw.artist)}::${normUpcomingKey(raw.title)}`;
+    const prev = merged.get(key);
+    if (!prev) {
+      merged.set(key, {
+        ...raw,
+        is_global: asGlobal || Boolean(raw.is_global),
+        is_custom: asCustom || Boolean(raw.is_custom),
+        unlocked: raw.release_ts <= nowSec,
+      });
+      return;
+    }
+    merged.set(key, {
+      ...prev,
+      ...raw,
+      is_global: prev.is_global || asGlobal || Boolean(raw.is_global),
+      is_custom: prev.is_custom || asCustom || Boolean(raw.is_custom),
+      cover: raw.cover || prev.cover,
+      presave_url: raw.presave_url || prev.presave_url,
+      unlocked: (raw.release_ts || prev.release_ts) <= nowSec,
+    });
+  };
+
+  for (const item of autoDiscovered || []) upsert(item, false, false);
+  for (const item of customCountdowns || []) upsert(item, false, true);
+  for (const item of cloudGlobal || []) upsert(item, true, Boolean(item.is_custom));
+
+  const all = Array.from(merged.values());
+  const future = all.filter((x) => x.release_ts > nowSec).sort((a, b) => a.release_ts - b.release_ts);
+  const unlocked = all.filter((x) => x.release_ts <= nowSec).sort((a, b) => b.release_ts - a.release_ts);
+  return [...future, ...unlocked];
 }
 
 let playGeneration = 0;
@@ -519,6 +581,11 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
     dailyMixes: [],
     smartPlaylists: [],
     upcomingReleases: [],
+    upcomingLoading: false,
+    cloudUpcomingReleases: [],
+    autoUpcomingReleases: [],
+    autoplayEnabled: true,
+    autoplayLoading: false,
 
     communityPlaylists: [],
     communityProfiles: [],
@@ -867,21 +934,19 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
 
       if (session?.discord_id) {
         jamRelay.connect(session);
-        void get().restoreFromCloud(true);
         void get().refreshSocialData();
-      }
-
-      const seedArtists = [
-        ...loaded.followedArtists,
-        ...(loaded.stats.top_artists || []).slice(0, 3).map((a) => a.artist),
-      ];
-      if (seedArtists.length > 0) {
-        void fetchUpcomingReleasesForArtists(seedArtists).then((releases) => {
-          const mergedRel = [...loaded.customCountdowns, ...releases];
-          set({ upcomingReleases: mergedRel });
-        });
-      } else if (loaded.customCountdowns.length > 0) {
-        set({ upcomingReleases: loaded.customCountdowns });
+        void get()
+          .restoreFromCloud(true)
+          .finally(() => {
+            void get().refreshUpcomingReleases(false);
+          });
+      } else {
+        if (loaded.customCountdowns.length > 0) {
+          set({
+            upcomingReleases: mergeUpcomingReleasesList([], loaded.customCountdowns, []),
+          });
+        }
+        void get().refreshUpcomingReleases(false);
       }
     },
 
@@ -1086,6 +1151,20 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
             queue: nextQueue.map(getSongQueryStr).filter(Boolean).slice(0, 50),
           });
         }
+
+        const latest = get();
+        if (
+          latest.autoplayEnabled &&
+          latest.repeatMode === 'off' &&
+          latest.queueIndex >= latest.queue.length - 1 &&
+          !(latest.jamSession?.active && !latest.jamSession.is_host)
+        ) {
+          setTimeout(() => {
+            if (gen === playGeneration) {
+              void get().fillAutoplayQueue(false);
+            }
+          }, 700);
+        }
       } catch (err) {
         if (gen !== playGeneration) return;
         set({ isLoadingTrack: false, isPlaying: false });
@@ -1162,12 +1241,21 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
         return;
       }
 
-      if (s.currentQuery) {
-        const radioQueries = await fetchRadioRecommendations(s.currentQuery, 6);
-        if (radioQueries.length > 0) {
-          const combined = [...s.queue, ...radioQueries];
-          await s.playTrack(radioQueries[0], combined, 'Radio MusiXX');
-          return;
+      if (s.autoplayEnabled && s.currentQuery) {
+        set({ autoplayLoading: true });
+        try {
+          const radioQueries = await fetchRadioRecommendations(s.currentQuery, 6, {
+            seedArtist: s.currentArtist,
+            excludeQueries: [...s.queue.map(getSongQueryStr), ...s.history.slice(0, 15)],
+          });
+          if (radioQueries.length > 0) {
+            const combined = [...s.queue, ...radioQueries];
+            set({ autoplayLoading: false });
+            await s.playTrack(radioQueries[0], combined, 'Autoplay ∞');
+            return;
+          }
+        } finally {
+          set({ autoplayLoading: false });
         }
       }
 
@@ -1206,6 +1294,36 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
       set((s) => ({
         repeatMode: s.repeatMode === 'off' ? 'all' : s.repeatMode === 'all' ? 'one' : 'off',
       })),
+    toggleAutoplay: () => {
+      const next = !get().autoplayEnabled;
+      set({ autoplayEnabled: next });
+      get().showToast(next ? 'Autoplay ∞ włączony' : 'Autoplay ∞ wyłączony', next ? 'accent' : 'neutral');
+      if (next && get().queueIndex >= get().queue.length - 1 && get().currentQuery) {
+        void get().fillAutoplayQueue(true);
+      }
+    },
+    fillAutoplayQueue: async (force = false) => {
+      const s = get();
+      if (!s.currentQuery || (!s.autoplayEnabled && !force) || s.autoplayLoading) return 0;
+      if (s.jamSession?.active && !s.jamSession.is_host) return 0;
+
+      set({ autoplayLoading: true });
+      try {
+        const recs = await fetchRadioRecommendations(s.currentQuery, 6, {
+          seedArtist: s.currentArtist,
+          excludeQueries: [...s.queue.map(getSongQueryStr), ...s.history.slice(0, 15)],
+        });
+        if (recs.length === 0) return 0;
+        const cur = get();
+        const existing = new Set(cur.queue.map((q) => getSongQueryStr(q).toLowerCase()));
+        const fresh = recs.filter((r) => !existing.has(r.toLowerCase()));
+        if (fresh.length === 0) return 0;
+        set({ queue: [...cur.queue, ...fresh] });
+        return fresh.length;
+      } finally {
+        set({ autoplayLoading: false });
+      }
+    },
 
     addToQueue: (entry, playNext = false) => {
       const s = get();
@@ -1508,11 +1626,15 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
       await saveFollowedArtists(next);
       scheduleAutoCloudBackup(3000);
       get().showToast(exists ? `Przestano obserwować ${clean}` : `Obserwujesz ${clean}`, 'accent');
+      if (!exists) {
+        void get().refreshUpcomingReleases(false);
+      }
     },
 
     addCustomCountdown: async (artist, title, dateStr, recordType = 'album') => {
       const cleanDate = dateStr.trim();
-      const ts = Math.floor(new Date(cleanDate).getTime() / 1000);
+      const isoInput = /^\d{4}-\d{2}-\d{2}$/.test(cleanDate) ? `${cleanDate}T00:00:00` : cleanDate;
+      const ts = Math.floor(new Date(isoInput).getTime() / 1000);
       if (!artist.trim() || !title.trim() || Number.isNaN(ts)) {
         get().showToast('Podaj artystę, tytuł i datę RRRR-MM-DD', 'warning');
         return;
@@ -1521,19 +1643,92 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
         release_id: `custom_${Date.now()}`,
         artist: artist.trim(),
         title: title.trim(),
-        release_date: cleanDate,
+        release_date: cleanDate.slice(0, 10),
         release_ts: ts,
         record_type: recordType,
+        source: 'custom',
         is_custom: true,
+        query: `${artist.trim()} - ${title.trim()}`,
       };
       const nextCustom = [item, ...get().customCountdowns].slice(0, 40);
       set((s) => ({
         customCountdowns: nextCustom,
-        upcomingReleases: [item, ...s.upcomingReleases].sort((a, b) => a.release_ts - b.release_ts),
+        upcomingReleases: mergeUpcomingReleasesList(
+          s.autoUpcomingReleases,
+          nextCustom,
+          s.cloudUpcomingReleases,
+        ),
       }));
       await saveCustomCountdowns(nextCustom);
       scheduleAutoCloudBackup(2500);
       get().showToast(`Dodano odliczanie: ${artist} — ${title}`, 'accent');
+    },
+
+    removeCustomCountdown: async (releaseId) => {
+      const nextCustom = get().customCountdowns.filter((c) => c.release_id !== releaseId);
+      set((s) => ({
+        customCountdowns: nextCustom,
+        upcomingReleases: mergeUpcomingReleasesList(
+          s.autoUpcomingReleases,
+          nextCustom,
+          s.cloudUpcomingReleases,
+        ),
+      }));
+      await saveCustomCountdowns(nextCustom);
+      scheduleAutoCloudBackup(2500);
+      get().showToast('Usunięto własne odliczanie', 'neutral');
+    },
+
+    refreshUpcomingReleases: async (manual = false) => {
+      if (get().upcomingLoading) return;
+      set({ upcomingLoading: true });
+      try {
+        const s = get();
+        const cloudItems = await cloudFetchUpcomingReleases(s.authSession);
+        const seedArtists = collectMonitoredArtists(
+          s.followedArtists,
+          s.stats,
+          s.playlists,
+          s.history,
+        );
+
+        // Natychmiast pokaż chmurę + własne odliczania zanim skończy skan iTunes/Deezer
+        set((cur) => ({
+          cloudUpcomingReleases: cloudItems,
+          upcomingReleases: mergeUpcomingReleasesList(
+            cur.autoUpcomingReleases,
+            cur.customCountdowns,
+            cloudItems,
+          ),
+        }));
+
+        let discovered: UpcomingReleaseItem[] = [];
+        if (seedArtists.length > 0) {
+          discovered = await fetchUpcomingReleasesForArtists(seedArtists);
+        }
+
+        const latest = get();
+        const combined = mergeUpcomingReleasesList(
+          discovered,
+          latest.customCountdowns,
+          cloudItems,
+        );
+        set({
+          autoUpcomingReleases: discovered,
+          cloudUpcomingReleases: cloudItems,
+          upcomingReleases: combined,
+        });
+        if (manual) {
+          get().showToast(
+            combined.length > 0
+              ? `Odświeżono premiery (${combined.length})`
+              : 'Brak nowych zapowiedzi dla obserwowanych artystów',
+            combined.length > 0 ? 'accent' : 'neutral',
+          );
+        }
+      } finally {
+        set({ upcomingLoading: false });
+      }
     },
 
     loginDiscord: async () => {
@@ -1828,6 +2023,8 @@ export const useMusiXXStore = create<MusiXXMobileState>((set, get) => {
         saveStats(mergedStats),
         saveSettings(nextSettings),
       ]);
+
+      void get().refreshUpcomingReleases(false);
 
       if (backupRes.empty) {
         scheduleAutoCloudBackup(1500);

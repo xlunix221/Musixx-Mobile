@@ -380,10 +380,19 @@ export interface UpcomingReleaseItem {
   artist: string;
   title: string;
   cover?: string;
+  artist_avatar?: string;
   release_date: string;
+  release_time?: string;
+  release_at?: string;
   release_ts: number;
   record_type: string;
+  source?: string;
+  presave_url?: string;
+  note?: string;
+  is_global?: boolean;
   is_custom?: boolean;
+  unlocked?: boolean;
+  query?: string;
 }
 
 export interface OfflineTrackRecord {

@@ -3,11 +3,14 @@ import type {
   ArtistAlbumSummary,
   ArtistProfileData,
   ArtistTrack,
+  ListeningStats,
   LyricsState,
+  PlaylistItem,
   RelatedArtistItem,
   SearchResultItem,
   UpcomingReleaseItem,
 } from '../types/musixx';
+import { getSongQueryStr } from '../lib/format';
 import { parseLrcLines } from '../lib/lyrics';
 
 const coverCache = new Map<string, string>();
@@ -478,46 +481,439 @@ export async function translateTextsToPolish(texts: string[]): Promise<string[]>
   }
 }
 
-export async function fetchUpcomingReleasesForArtists(artists: string[]): Promise<UpcomingReleaseItem[]> {
-  const unique = Array.from(new Set(artists.map((a) => a.trim()).filter(Boolean))).slice(0, 6);
-  const nowSec = Math.floor(Date.now() / 1000);
-  const items: UpcomingReleaseItem[] = [];
+function normReleaseKey(raw: string): string {
+  return (raw || '').toLowerCase().replace(/[^a-z0-9ąćęłńóśźż]/g, '');
+}
 
-  for (const artist of unique) {
+function stripReleaseSuffix(title: string): string {
+  return (title || '')
+    .replace(/\s*-\s*(single|ep|deluxe edition|deluxe)\s*$/i, '')
+    .trim();
+}
+
+function splitPrimaryArtist(raw: string): string {
+  return (raw || '').split(/\s+(?:feat\.?|ft\.?|&|x|,)\s+/i)[0].trim() || (raw || '').trim();
+}
+
+function inferRecordType(trackCount: number, rawType: string, title: string): string {
+  const tLow = (rawType || '').toLowerCase();
+  const titleLow = (title || '').toLowerCase();
+  if (tLow === 'single' || titleLow.endsWith('- single')) return 'single';
+  if (tLow === 'ep' || titleLow.endsWith('- ep')) return 'ep';
+  if (trackCount > 0 && trackCount <= 3) return 'single';
+  if (trackCount >= 4 && trackCount <= 6) return 'ep';
+  return tLow || 'album';
+}
+
+function parseReleaseDateSec(dateStr: string): number {
+  const clean = (dateStr || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return 0;
+  const ts = Math.floor(new Date(`${clean}T00:00:00`).getTime() / 1000);
+  return Number.isNaN(ts) ? 0 : ts;
+}
+
+export function collectMonitoredArtists(
+  followedArtists: string[],
+  stats: Partial<ListeningStats> | undefined,
+  playlists: PlaylistItem[],
+  history: string[],
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const skip = new Set(['musixx', 'unknown artist', 'brak', 'various artists', '']);
+
+  const add = (rawName: string) => {
+    const primary = splitPrimaryArtist(rawName);
+    const low = primary.toLowerCase();
+    if (!primary || skip.has(low) || seen.has(low)) return;
+    seen.add(low);
+    out.push(primary);
+  };
+
+  for (const fa of followedArtists || []) add(fa);
+
+  for (const ta of stats?.top_artists || []) {
+    if (out.length >= 14) break;
+    add(ta.artist);
+  }
+
+  const freq = new Map<string, number>();
+  const countQuery = (q: string) => {
+    const idx = q.indexOf(' - ');
+    if (idx <= 0) return;
+    const p = splitPrimaryArtist(q.slice(0, idx));
+    const low = p.toLowerCase();
+    if (!p || skip.has(low)) return;
+    freq.set(p, (freq.get(p) || 0) + 1);
+  };
+  for (const pl of playlists || []) {
+    for (const s of pl.songs || []) countQuery(getSongQueryStr(s));
+  }
+  for (const h of (history || []).slice(0, 35)) countQuery(h);
+
+  const rankedExtra = Array.from(freq.entries()).sort((a, b) => b[1] - a[1]);
+  for (const [art] of rankedExtra) {
+    if (out.length >= 16) break;
+    add(art);
+  }
+
+  return out.slice(0, 14);
+}
+
+async function fetchUpcomingForSingleArtist(
+  artistRaw: string,
+  minTs: number,
+  maxTs: number,
+): Promise<UpcomingReleaseItem[]> {
+  const primary = splitPrimaryArtist(artistRaw);
+  const normTarget = normReleaseKey(primary);
+  if (!primary || !normTarget) return [];
+
+  const found: UpcomingReleaseItem[] = [];
+
+  const itunesTask = async () => {
+    let artistId: number | null = null;
+    let matchedName = primary;
+    try {
+      const rArt = await fetch(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(primary)}&entity=musicArtist&limit=6&country=PL`,
+      );
+      if (rArt.ok) {
+        const jArt = (await rArt.json()) as { results?: { artistId?: number; artistName?: string }[] };
+        for (const a of jArt.results || []) {
+          const aname = (a.artistName || '').trim();
+          if (normReleaseKey(aname) === normTarget && a.artistId) {
+            artistId = a.artistId;
+            matchedName = aname;
+            break;
+          }
+        }
+      }
+
+      let cols: {
+        collectionId?: number;
+        collectionName?: string;
+        artistName?: string;
+        releaseDate?: string;
+        artworkUrl100?: string;
+        trackCount?: number;
+        collectionType?: string;
+        collectionViewUrl?: string;
+      }[] = [];
+
+      if (artistId) {
+        const rLk = await fetch(
+          `https://itunes.apple.com/lookup?id=${artistId}&entity=album&limit=80&country=PL`,
+        );
+        if (rLk.ok) {
+          const jLk = (await rLk.json()) as { results?: (typeof cols)[number][] };
+          cols = (jLk.results || []).filter(
+            (c) => (c.collectionType || '').toLowerCase() !== 'compilation' && c.collectionName,
+          );
+        }
+      } else {
+        const rFb = await fetch(
+          `https://itunes.apple.com/search?term=${encodeURIComponent(primary)}&entity=album&limit=15&country=PL`,
+        );
+        if (rFb.ok) {
+          const jFb = (await rFb.json()) as { results?: (typeof cols)[number][] };
+          cols = (jFb.results || []).filter((c) => {
+            const cArtist = splitPrimaryArtist(c.artistName || '');
+            return normReleaseKey(cArtist) === normTarget;
+          });
+        }
+      }
+
+      for (const col of cols) {
+        const dStr = String(col.releaseDate || '').trim().slice(0, 10);
+        const ts = parseReleaseDateSec(dStr);
+        if (!ts || ts < minTs || ts > maxTs) continue;
+        const rawTitle = String(col.collectionName || '').trim();
+        const cleanTitle = stripReleaseSuffix(rawTitle);
+        if (!cleanTitle) continue;
+        const cov = String(col.artworkUrl100 || '').replace('100x100bb', '600x600bb') || undefined;
+        found.push({
+          release_id: `up_it_${col.collectionId || normReleaseKey(cleanTitle)}`,
+          artist: matchedName,
+          title: cleanTitle,
+          cover: cov,
+          release_date: dStr,
+          release_ts: ts,
+          record_type: inferRecordType(col.trackCount || 0, '', rawTitle),
+          source: 'itunes',
+          presave_url: col.collectionViewUrl || undefined,
+          query: `${matchedName} - ${cleanTitle}`,
+        });
+      }
+    } catch {
+      // ignore itunes error
+    }
+  };
+
+  const deezerTask = async () => {
+    try {
+      const rArt = await fetch(`https://api.deezer.com/search/artist?q=${encodeURIComponent(primary)}&limit=6`);
+      if (!rArt.ok) return;
+      const jArt = (await rArt.json()) as {
+        data?: { id?: number; name?: string; picture_big?: string; picture_medium?: string }[];
+      };
+      const match = (jArt.data || []).find((a) => normReleaseKey(a.name || '') === normTarget);
+      if (!match?.id) return;
+
+      const artistName = (match.name || primary).trim();
+      const artistAvatar = match.picture_big || match.picture_medium;
+      const rAl = await fetch(`https://api.deezer.com/artist/${match.id}/albums?limit=40`);
+      if (!rAl.ok) return;
+      const jAl = (await rAl.json()) as {
+        data?: {
+          id?: number;
+          title?: string;
+          release_date?: string;
+          record_type?: string;
+          nb_tracks?: number;
+          cover_big?: string;
+          cover_medium?: string;
+          link?: string;
+        }[];
+      };
+      for (const al of jAl.data || []) {
+        const dStr = String(al.release_date || '').trim().slice(0, 10);
+        const ts = parseReleaseDateSec(dStr);
+        if (!ts || ts < minTs || ts > maxTs) continue;
+        const cleanTitle = stripReleaseSuffix(String(al.title || ''));
+        if (!cleanTitle) continue;
+        found.push({
+          release_id: `up_dz_${al.id || normReleaseKey(cleanTitle)}`,
+          artist: artistName,
+          title: cleanTitle,
+          cover: al.cover_big || al.cover_medium || artistAvatar,
+          artist_avatar: artistAvatar,
+          release_date: dStr,
+          release_ts: ts,
+          record_type: inferRecordType(al.nb_tracks || 0, al.record_type || '', cleanTitle),
+          source: 'deezer',
+          presave_url: al.link || undefined,
+          query: `${artistName} - ${cleanTitle}`,
+        });
+      }
+    } catch {
+      // ignore deezer error
+    }
+  };
+
+  const mbTask = async () => {
     try {
       const res = await fetch(
-        `https://musicbrainz.org/ws/2/release-group?query=artist:${encodeURIComponent(`"${artist}"`)}&fmt=json&limit=8`,
+        `https://musicbrainz.org/ws/2/release-group?query=artist:${encodeURIComponent(`"${primary}"`)}&fmt=json&limit=10`,
         { headers: { 'User-Agent': 'MusiXX-Mobile/3.9.7 (music@musixx.local)' } },
       );
-      if (!res.ok) continue;
+      if (!res.ok) return;
       const json = (await res.json()) as {
         'release-groups'?: {
           id: string;
           title: string;
           'first-release-date'?: string;
           'primary-type'?: string;
+          'artist-credit'?: { name?: string; artist?: { name?: string } }[];
         }[];
       };
       for (const rg of json['release-groups'] || []) {
-        const dStr = rg['first-release-date'];
-        if (!dStr || dStr.length < 10) continue;
-        const ts = Math.floor(new Date(dStr).getTime() / 1000);
-        if (!Number.isNaN(ts) && ts >= nowSec - 86400 * 7) {
-          items.push({
-            release_id: rg.id,
-            artist,
-            title: rg.title,
-            release_date: dStr,
-            release_ts: ts,
-            record_type: (rg['primary-type'] || 'album').toLowerCase(),
-          });
-        }
+        const dStr = String(rg['first-release-date'] || '').trim().slice(0, 10);
+        const ts = parseReleaseDateSec(dStr);
+        if (!ts || ts < minTs || ts > maxTs) continue;
+        const creditName =
+          rg['artist-credit']?.[0]?.name || rg['artist-credit']?.[0]?.artist?.name || '';
+        if (creditName && normReleaseKey(splitPrimaryArtist(creditName)) !== normTarget) continue;
+        const cleanTitle = stripReleaseSuffix(rg.title || '');
+        if (!cleanTitle) continue;
+        found.push({
+          release_id: `up_mb_${rg.id}`,
+          artist: primary,
+          title: cleanTitle,
+          release_date: dStr,
+          release_ts: ts,
+          record_type: inferRecordType(0, rg['primary-type'] || '', cleanTitle),
+          source: 'musicbrainz',
+          query: `${primary} - ${cleanTitle}`,
+        });
       }
     } catch {
-      // ignore per artist
+      // ignore musicbrainz error
+    }
+  };
+
+  const wikiTask = async () => {
+    const wikiHdrs = { 'User-Agent': 'MusiXX-Mobile/3.9.7 (music@musixx.local)' };
+    const plMonths: Record<string, number> = {
+      stycznia: 1, styczeń: 1, lutego: 2, luty: 2, marca: 3, marzec: 3,
+      kwietnia: 4, kwiecień: 4, maja: 5, maj: 5, czerwca: 6, czerwiec: 6,
+      lipca: 7, lipiec: 7, sierpnia: 8, sierpień: 8, września: 9, wrzesień: 9,
+      października: 10, październik: 10, listopada: 11, listopad: 11, grudnia: 12, grudzień: 12,
+    };
+    const enMonths: Record<string, number> = {
+      january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
+      july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
+    };
+    const nowYear = new Date().getFullYear();
+
+    const cleanWiki = (raw: string) =>
+      raw
+        .replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, '')
+        .replace(/<ref[^/>]*\/>/gi, '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, '$1')
+        .replace(/\[\[|\]\]/g, '')
+        .replace(/'{2,}/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    for (const lang of ['pl', 'en'] as const) {
+      try {
+        const srRes = await fetch(
+          `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(primary)}&format=json&utf8=1`,
+          { headers: wikiHdrs },
+        );
+        if (!srRes.ok) continue;
+        const srJson = (await srRes.json()) as { query?: { search?: { title?: string }[] } };
+        const picked = (srJson.query?.search || [])
+          .slice(0, 5)
+          .map((x) => x.title || '')
+          .find((ttl) => {
+            const base = ttl.replace(/\s*\([^)]+\)\s*$/, '').trim();
+            return (
+              normReleaseKey(base) === normTarget ||
+              ttl.toLowerCase().startsWith(`dyskografia ${primary.toLowerCase()}`) ||
+              ttl.toLowerCase() === `${primary.toLowerCase()} discography`
+            );
+          });
+        if (!picked) continue;
+
+        const prRes = await fetch(
+          `https://${lang}.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(picked)}&prop=wikitext&format=json&utf8=1`,
+          { headers: wikiHdrs },
+        );
+        if (!prRes.ok) continue;
+        const prJson = (await prRes.json()) as { parse?: { wikitext?: { '*'?: string } } };
+        const wt = prJson.parse?.wikitext?.['*'] || '';
+        if (!/(album|dyskografia|discography|minialbum|mixtape)/i.test(wt)) continue;
+
+        const blocks = wt.split(/(==+[^=\n]+==+)/);
+        let curSec = '';
+        let curType = 'album';
+        for (const blk of blocks) {
+          const hm = blk.trim().match(/^==+\s*([^=\n]+?)\s*==+$/);
+          if (hm) {
+            curSec = hm[1].trim().toLowerCase();
+            if (curSec.includes('mixtape')) curType = 'mixtape';
+            else if (/\bep\b|minialbum|extended play/.test(curSec)) curType = 'ep';
+            else curType = 'album';
+            continue;
+          }
+          if (/(singl|singiel|single|videograf|trasy|filmograf|nagrod|występ|gościnn)/.test(curSec)) {
+            continue;
+          }
+          if (!/(album|ep|mixtape|dyskografia|discography|minialbum|wydawnic|wkrótce|upcoming)/.test(curSec)) {
+            continue;
+          }
+
+          for (const row of blk.split('|-')) {
+            const cleaned = cleanWiki(row);
+            let matchedDateStr = '';
+            let isTbaYear = false;
+
+            const isoM = cleaned.match(/\b(20\d{2})-(\d{1,2})-(\d{1,2})\b/);
+            if (isoM) {
+              matchedDateStr = `${isoM[1]}-${isoM[2].padStart(2, '0')}-${isoM[3].padStart(2, '0')}`;
+            } else {
+              const dotM = cleaned.match(/\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b/);
+              if (dotM) {
+                matchedDateStr = `${dotM[3]}-${dotM[2].padStart(2, '0')}-${dotM[1].padStart(2, '0')}`;
+              } else {
+                const textDateM = cleaned.toLowerCase().match(/\b(\d{1,2})\s+([a-ząćęłńóśźż]+)\s+(20\d{2})\b/);
+                if (textDateM) {
+                  const mNum = plMonths[textDateM[2]] || enMonths[textDateM[2]];
+                  if (mNum) {
+                    matchedDateStr = `${textDateM[3]}-${String(mNum).padStart(2, '0')}-${textDateM[1].padStart(2, '0')}`;
+                  }
+                }
+              }
+            }
+
+            if (!matchedDateStr) {
+              const tbaM = row.match(/\|\s*(20\d{2})\b/);
+              const yr = tbaM ? Number(tbaM[1]) : 0;
+              if (yr > nowYear && yr <= nowYear + 2 && /(TBA|Data:|zapowiad|wkrótce)/i.test(cleaned)) {
+                matchedDateStr = `${yr}-06-30`;
+                isTbaYear = true;
+              }
+            }
+
+            if (!matchedDateStr) continue;
+            const ts = parseReleaseDateSec(matchedDateStr);
+            if (!ts || ts < Math.floor(Date.now() / 1000) || ts > maxTs) continue;
+
+            // Title can be italic ''Title'' or after pipe following year | Title
+            const titMatch =
+              row.match(/''+\s*((?:\[\[[^\]]+\]\])|[^'\n|]+?)\s*''+/) ||
+              row.match(/\|\s*(?:align\s*=\s*"[^"]*"\s*\|\s*)?([A-ZĄĆĘŁŃÓŚŹŻ][^|\n<*]{1,70})/);
+            if (!titMatch) continue;
+            const rawTitle = cleanWiki(titMatch[1]).replace(/\s*\(oraz.*$/i, '').trim();
+            if (!rawTitle || rawTitle.length > 85 || /^(data|wydawca|format|tytuł|rok|\d{4})$/i.test(rawTitle)) {
+              continue;
+            }
+            found.push({
+              release_id: `up_wiki_${lang}_${normReleaseKey(primary)}_${normReleaseKey(rawTitle)}`,
+              artist: primary,
+              title: rawTitle,
+              release_date: isTbaYear ? `${matchedDateStr.slice(0, 4)} (TBA)` : matchedDateStr,
+              release_ts: ts,
+              record_type: curType,
+              source: `wikipedia_${lang}`,
+              note: isTbaYear ? 'TBA' : undefined,
+              query: `${primary} - ${rawTitle}`,
+            });
+          }
+        }
+      } catch {
+        // ignore wikipedia error
+      }
+    }
+  };
+
+  await Promise.all([itunesTask(), deezerTask(), mbTask(), wikiTask()]);
+  return found;
+}
+
+export async function fetchUpcomingReleasesForArtists(artists: string[]): Promise<UpcomingReleaseItem[]> {
+  const unique = Array.from(new Set(artists.map((a) => splitPrimaryArtist(a)).filter(Boolean))).slice(0, 14);
+  if (unique.length === 0) return [];
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  // Zapowiedzi na 365 dni + świeże wydania z ostatnich 45 dni (gdy brak zapowiedzi pre-order)
+  const minTs = nowSec - 45 * 86400;
+  const maxTs = nowSec + 365 * 86400;
+
+  const allRaw: UpcomingReleaseItem[] = [];
+  for (let i = 0; i < unique.length; i += 3) {
+    const chunk = unique.slice(i, i + 3);
+    const chunkRes = await Promise.all(
+      chunk.map((art) => fetchUpcomingForSingleArtist(art, minTs, maxTs)),
+    );
+    for (const arr of chunkRes) {
+      allRaw.push(...arr);
     }
   }
 
-  items.sort((a, b) => a.release_ts - b.release_ts);
-  return items.slice(0, 10);
+  const dedup = new Map<string, UpcomingReleaseItem>();
+  for (const item of allRaw) {
+    const key = `${normReleaseKey(item.artist)}::${normReleaseKey(stripReleaseSuffix(item.title))}`;
+    const prev = dedup.get(key);
+    if (!prev || (!prev.cover && item.cover)) {
+      dedup.set(key, item);
+    }
+  }
+
+  const out = Array.from(dedup.values());
+  out.sort((a, b) => a.release_ts - b.release_ts);
+  return out.slice(0, 24);
 }

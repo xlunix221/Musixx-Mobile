@@ -80,6 +80,8 @@ export function SettingsScreen() {
   const subStack = useMusiXXStore((s) => s.subStack);
   const sleepTimerEndsAt = useMusiXXStore((s) => s.sleepTimerEndsAt);
   const sleepTimerTrackEnd = useMusiXXStore((s) => s.sleepTimerTrackEnd);
+  const autoplayEnabled = useMusiXXStore((s) => s.autoplayEnabled);
+  const toggleAutoplay = useMusiXXStore((s) => s.toggleAutoplay);
 
   const popScreen = useMusiXXStore((s) => s.popScreen);
   const updateSettings = useMusiXXStore((s) => s.updateSettings);
@@ -496,6 +498,23 @@ export function SettingsScreen() {
                     );
                   })}
                 </View>
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.switchRow}>
+                <View style={styles.flex1}>
+                  <Text style={styles.navRowTitle}>Autoplay (nieskończone radio ∞)</Text>
+                  <Text style={styles.navRowSub}>
+                    Automatycznie dobiera i gra podobne utwory po zakończeniu kolejki
+                  </Text>
+                </View>
+                <Switch
+                  value={autoplayEnabled}
+                  onValueChange={() => toggleAutoplay()}
+                  trackColor={{ false: 'rgba(255,255,255,0.16)', true: accent }}
+                  thumbColor="#ffffff"
+                />
               </View>
 
               <View style={styles.divider} />

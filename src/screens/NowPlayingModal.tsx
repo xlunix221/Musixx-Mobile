@@ -19,6 +19,7 @@ import {
   Clock,
   Download,
   Heart,
+  Infinity as InfinityIcon,
   Languages,
   ListMusic,
   ListPlus,
@@ -68,6 +69,8 @@ export function NowPlayingModal() {
   const durationSec = useMusiXXStore((s) => s.durationSec);
   const shuffle = useMusiXXStore((s) => s.shuffle);
   const repeatMode = useMusiXXStore((s) => s.repeatMode);
+  const autoplayEnabled = useMusiXXStore((s) => s.autoplayEnabled);
+  const autoplayLoading = useMusiXXStore((s) => s.autoplayLoading);
   const queue = useMusiXXStore((s) => s.queue);
   const queueIndex = useMusiXXStore((s) => s.queueIndex);
   const playlists = useMusiXXStore((s) => s.playlists);
@@ -88,6 +91,8 @@ export function NowPlayingModal() {
   const seekTo = useMusiXXStore((s) => s.seekTo);
   const toggleShuffle = useMusiXXStore((s) => s.toggleShuffle);
   const cycleRepeatMode = useMusiXXStore((s) => s.cycleRepeatMode);
+  const toggleAutoplay = useMusiXXStore((s) => s.toggleAutoplay);
+  const fillAutoplayQueue = useMusiXXStore((s) => s.fillAutoplayQueue);
   const toggleFavorite = useMusiXXStore((s) => s.toggleFavorite);
   const downloadOffline = useMusiXXStore((s) => s.downloadOffline);
   const setSaveSongModalQuery = useMusiXXStore((s) => s.setSaveSongModalQuery);
@@ -412,12 +417,12 @@ export function NowPlayingModal() {
                   {isDownloading ? (
                     <ActivityIndicator size="small" color={accent} />
                   ) : isOffline ? (
-                    <CheckCircle2 size={16} color="#10B981" />
+                    <CheckCircle2 size={15} color="#10B981" />
                   ) : (
-                    <Download size={16} color="#e4e4e7" />
+                    <Download size={15} color="#e4e4e7" />
                   )}
-                  <Text style={styles.footerPillText}>
-                    {isDownloading ? 'Pobieranie...' : isOffline ? 'Offline' : 'Pobierz'}
+                  <Text style={styles.footerPillText} numberOfLines={1}>
+                    {isDownloading ? 'Pob...' : isOffline ? 'Offline' : 'Pobierz'}
                   </Text>
                 </Pressable>
 
@@ -425,16 +430,38 @@ export function NowPlayingModal() {
                   onPress={() => currentQuery && setSaveSongModalQuery(currentQuery)}
                   style={styles.footerPill}
                 >
-                  <ListPlus size={16} color="#e4e4e7" />
-                  <Text style={styles.footerPillText}>Do playlisty</Text>
+                  <ListPlus size={15} color="#e4e4e7" />
+                  <Text style={styles.footerPillText} numberOfLines={1}>Playlista</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    toggleAutoplay();
+                  }}
+                  style={[
+                    styles.footerPill,
+                    autoplayEnabled && {
+                      backgroundColor: toColorWithAlpha(accent, 0.2),
+                      borderColor: toColorWithAlpha(accent, 0.45),
+                    },
+                  ]}
+                >
+                  <InfinityIcon size={16} color={autoplayEnabled ? accent : '#a1a1aa'} />
+                  <Text
+                    style={[styles.footerPillText, autoplayEnabled && { color: '#ffffff' }]}
+                    numberOfLines={1}
+                  >
+                    Auto
+                  </Text>
                 </Pressable>
 
                 <Pressable
                   onPress={() => currentQuery && setShareCardOpen(true)}
                   style={styles.footerPill}
                 >
-                  <Share2 size={16} color="#e4e4e7" />
-                  <Text style={styles.footerPillText}>Karta</Text>
+                  <Share2 size={15} color="#e4e4e7" />
+                  <Text style={styles.footerPillText} numberOfLines={1}>Karta</Text>
                 </Pressable>
               </View>
             </View>
@@ -681,10 +708,44 @@ export function NowPlayingModal() {
             <View style={{ flex: 1, paddingHorizontal: 16 }}>
               <View style={styles.lyricsToolbar}>
                 <Text style={styles.lyricsSourceText}>Następne w kolejce</Text>
-                <Pressable onPress={clearQueue} style={styles.toolPill}>
-                  <Trash2 size={14} color="#ef4444" />
-                  <Text style={styles.toolPillText}>Wyczyść</Text>
-                </Pressable>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Pressable
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      toggleAutoplay();
+                    }}
+                    style={[
+                      styles.toolPill,
+                      autoplayEnabled && {
+                        backgroundColor: toColorWithAlpha(accent, 0.22),
+                        borderColor: accent,
+                      },
+                    ]}
+                  >
+                    <InfinityIcon size={14} color={autoplayEnabled ? accent : '#a1a1aa'} />
+                    <Text style={styles.toolPillText}>
+                      {autoplayEnabled ? 'Autoplay WŁ' : 'Autoplay WYŁ'}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      void fillAutoplayQueue(true);
+                    }}
+                    style={styles.toolPill}
+                    disabled={autoplayLoading}
+                  >
+                    {autoplayLoading ? (
+                      <ActivityIndicator size="small" color={accent} />
+                    ) : (
+                      <Radio size={13} color={accent} />
+                    )}
+                    <Text style={styles.toolPillText}>Dobierz</Text>
+                  </Pressable>
+                  <Pressable onPress={clearQueue} style={styles.toolPill}>
+                    <Trash2 size={14} color="#ef4444" />
+                  </Pressable>
+                </View>
               </View>
 
               <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 24 }}>
@@ -714,6 +775,21 @@ export function NowPlayingModal() {
                     </Pressable>
                   );
                 })}
+
+                <View style={styles.autoplayHintBox}>
+                  {autoplayLoading ? (
+                    <ActivityIndicator size="small" color={accent} />
+                  ) : (
+                    <InfinityIcon size={15} color={autoplayEnabled ? accent : '#71717a'} />
+                  )}
+                  <Text style={styles.autoplayHintText}>
+                    {autoplayLoading
+                      ? 'Dobieram podobne utwory w trybie Autoplay ∞...'
+                      : autoplayEnabled
+                        ? 'Autoplay ∞ aktywny — kolejne pasujące utwory zostaną automatycznie dodane na końcu kolejki.'
+                        : 'Autoplay ∞ jest wyłączony — odtwarzanie zatrzyma się po ostatnim utworze.'}
+                  </Text>
+                </View>
               </ScrollView>
             </View>
           ) : null}
@@ -1164,6 +1240,24 @@ const styles = StyleSheet.create({
   sleepRowText: {
     color: '#f4f4f5',
     fontSize: 15,
+    fontWeight: '600',
+  },
+  autoplayHintBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  autoplayHintText: {
+    flex: 1,
+    color: '#a1a1aa',
+    fontSize: 12,
+    lineHeight: 17,
     fontWeight: '600',
   },
 });

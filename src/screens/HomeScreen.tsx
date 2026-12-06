@@ -1,16 +1,19 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import {
   BarChart3,
   Clock,
+  Globe,
   Heart,
   Play,
   Plus,
   Radio,
+  RefreshCw,
   Settings,
   Sparkles,
+  Trash2,
 } from 'lucide-react-native';
 import { parseTrackDisplay } from '../lib/format';
 import { toColorWithAlpha } from '../lib/color';
@@ -30,6 +33,7 @@ export function HomeScreen() {
   const history = useMusiXXStore((s) => s.history);
   const stats = useMusiXXStore((s) => s.stats);
   const upcomingReleases = useMusiXXStore((s) => s.upcomingReleases);
+  const upcomingLoading = useMusiXXStore((s) => s.upcomingLoading);
 
   const setTab = useMusiXXStore((s) => s.setTab);
   const pushScreen = useMusiXXStore((s) => s.pushScreen);
@@ -37,6 +41,8 @@ export function HomeScreen() {
   const playPlaylist = useMusiXXStore((s) => s.playPlaylist);
   const openWrapped = useMusiXXStore((s) => s.openWrapped);
   const setAddCountdownOpen = useMusiXXStore((s) => s.setAddCountdownOpen);
+  const refreshUpcomingReleases = useMusiXXStore((s) => s.refreshUpcomingReleases);
+  const removeCustomCountdown = useMusiXXStore((s) => s.removeCustomCountdown);
 
   const [filter, setFilter] = useState<'all' | 'mixes' | 'smart' | 'library'>('all');
 
@@ -346,42 +352,128 @@ export function HomeScreen() {
               <Radio size={15} color={accent} />
               <Text style={styles.sectionTitle}>Nadchodzące premiery</Text>
             </View>
-            <Pressable
-              onPress={() => setAddCountdownOpen(true)}
-              style={[styles.miniAddBtn, { backgroundColor: toColorWithAlpha(accent, 0.16) }]}
-            >
-              <Plus size={13} color={accent} />
-              <Text style={[styles.miniAddText, { color: accent }]}>Dodaj</Text>
-            </Pressable>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  void refreshUpcomingReleases(true);
+                }}
+                style={styles.miniRefreshBtn}
+                accessibilityLabel="Odśwież premiery"
+              >
+                {upcomingLoading ? (
+                  <ActivityIndicator size="small" color={accent} />
+                ) : (
+                  <RefreshCw size={13} color="#d4d4d8" />
+                )}
+              </Pressable>
+              <Pressable
+                onPress={() => setAddCountdownOpen(true)}
+                style={[styles.miniAddBtn, { backgroundColor: toColorWithAlpha(accent, 0.16) }]}
+              >
+                <Plus size={13} color={accent} />
+                <Text style={[styles.miniAddText, { color: accent }]}>Dodaj</Text>
+              </Pressable>
+            </View>
           </View>
 
           {upcomingReleases.length > 0 ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.hScroll}>
               {upcomingReleases.map((rel) => {
-                const daysLeft = Math.max(0, Math.ceil((rel.release_ts - Date.now() / 1000) / 86400));
+                const nowSec = Date.now() / 1000;
+                const unlocked = Boolean(rel.unlocked || rel.release_ts <= nowSec);
+                const daysDiff = rel.release_ts - nowSec;
+                const daysLeft = Math.max(0, Math.ceil(daysDiff / 86400));
+                const daysAgo = Math.max(0, Math.floor(-daysDiff / 86400));
+                const isTba = Boolean(rel.note === 'TBA' || rel.release_date.includes('TBA'));
+                const statusLabel = isTba
+                  ? `ZAPOWIEDŹ ${rel.release_date.slice(0, 4)}`
+                  : unlocked
+                    ? daysAgo <= 3
+                      ? 'PREMIERA!'
+                      : `NOWOŚĆ • ${daysAgo} DN. TEMU`
+                    : daysLeft === 0
+                      ? 'DZISIAJ'
+                      : `ZA ${daysLeft} DNI`;
                 return (
                   <Pressable
                     key={rel.release_id}
-                    onPress={() => pushScreen({ kind: 'artist', name: rel.artist })}
+                    onPress={() => {
+                      if (unlocked) {
+                        void playTrack(
+                          rel.query || `${rel.artist} - ${rel.title}`,
+                          [rel.query || `${rel.artist} - ${rel.title}`],
+                          `Premiera: ${rel.title}`,
+                        );
+                      } else {
+                        pushScreen({ kind: 'artist', name: rel.artist });
+                      }
+                    }}
                     style={styles.releaseCard}
                   >
-                    <Text style={[styles.releaseBadge, { color: accent }]}>
-                      {daysLeft === 0 ? 'DZISIAJ' : `ZA ${daysLeft} DNI`} • {rel.record_type.toUpperCase()}
-                    </Text>
-                    <Text style={styles.cardTitle} numberOfLines={1}>
-                      {rel.title}
-                    </Text>
-                    <Text style={styles.cardSub} numberOfLines={1}>
-                      {rel.artist} • {rel.release_date}
-                    </Text>
+                    <View style={styles.releaseTopRow}>
+                      <TrackCover
+                        uri={rel.cover}
+                        query={rel.query || `${rel.artist} - ${rel.title}`}
+                        size={52}
+                        radius={10}
+                      />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <View style={styles.releasePillsRow}>
+                          <Text
+                            style={[
+                              styles.releaseBadge,
+                              { color: unlocked ? '#34d399' : accent },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {statusLabel}
+                          </Text>
+                          {rel.is_global ? (
+                            <Globe size={11} color="#38bdf8" />
+                          ) : rel.is_custom ? (
+                            <View style={styles.customTag}>
+                              <Text style={styles.customTagText}>WŁASNE</Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        <Text style={styles.cardTitle} numberOfLines={1}>
+                          {rel.title}
+                        </Text>
+                        <Text style={styles.cardSub} numberOfLines={1}>
+                          {rel.artist}
+                        </Text>
+                      </View>
+                      {rel.is_custom ? (
+                        <Pressable
+                          onPress={(e) => {
+                            e.stopPropagation();
+                            void removeCustomCountdown(rel.release_id);
+                          }}
+                          hitSlop={8}
+                          style={styles.releaseDeleteBtn}
+                        >
+                          <Trash2 size={13} color="#f87171" />
+                        </Pressable>
+                      ) : null}
+                    </View>
+                    <View style={styles.releaseFootRow}>
+                      <Text style={styles.releaseTypeText}>{rel.record_type.toUpperCase()}</Text>
+                      <Text style={styles.releaseDateText}>{rel.release_date}</Text>
+                    </View>
                   </Pressable>
                 );
               })}
             </ScrollView>
+          ) : upcomingLoading ? (
+            <View style={[styles.emptyNotice, { flexDirection: 'row', alignItems: 'center', gap: 10 }]}>
+              <ActivityIndicator size="small" color={accent} />
+              <Text style={styles.cardSub}>Sprawdzam zapowiedzi i premiery artystów...</Text>
+            </View>
           ) : (
             <View style={styles.emptyNotice}>
               <Text style={styles.cardSub}>
-                Śledź artystów lub dodaj własne odliczanie premiery.
+                Brak zapowiedzianych premier dla Twoich wykonawców. Dodaj własne odliczanie lub odśwież.
               </Text>
             </View>
           )}
@@ -738,6 +830,14 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     marginTop: 3,
   },
+  miniRefreshBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   miniAddBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -751,18 +851,64 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   releaseCard: {
-    width: 210,
-    padding: 13,
+    width: 246,
+    padding: 12,
     borderRadius: 16,
-    backgroundColor: 'rgba(24,24,29,0.78)',
+    backgroundColor: 'rgba(24,24,29,0.82)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
-    gap: 4,
+    borderColor: 'rgba(255,255,255,0.09)',
+    gap: 9,
+  },
+  releaseTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  releasePillsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 2,
   },
   releaseBadge: {
     fontSize: 10.5,
     fontWeight: '900',
     letterSpacing: 0.6,
+  },
+  customTag: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+    backgroundColor: 'rgba(255,255,255,0.1)',
+  },
+  customTagText: {
+    color: '#d4d4d8',
+    fontSize: 9,
+    fontWeight: '800',
+  },
+  releaseDeleteBtn: {
+    padding: 4,
+    alignSelf: 'flex-start',
+  },
+  releaseFootRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.06)',
+  },
+  releaseTypeText: {
+    color: '#a1a1aa',
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+  },
+  releaseDateText: {
+    color: '#71717a',
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   emptyNotice: {
     padding: 14,

@@ -1133,3 +1133,84 @@ export async function cloudFetchUserProfile(session: MusiXXAuthSession | null, d
     };
   }
 }
+
+function parseReleaseTsSec(rawDate?: string, rawTime?: string, rawAt?: string, rawTs?: number): {
+  release_date: string;
+  release_ts: number;
+} {
+  const cleanDate = String(rawDate || '').trim().slice(0, 10);
+  if (typeof rawTs === 'number' && Number.isFinite(rawTs) && rawTs > 1_000_000_000) {
+    return {
+      release_date: cleanDate || new Date(rawTs * 1000).toISOString().slice(0, 10),
+      release_ts: Math.floor(rawTs),
+    };
+  }
+  if (rawAt) {
+    const parsedAt = Math.floor(new Date(rawAt).getTime() / 1000);
+    if (!Number.isNaN(parsedAt) && parsedAt > 1_000_000_000) {
+      return {
+        release_date: cleanDate || rawAt.slice(0, 10),
+        release_ts: parsedAt,
+      };
+    }
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    const tPart = /^\d{2}:\d{2}/.test(String(rawTime || '')) ? String(rawTime).slice(0, 5) : '00:00';
+    const localMs = new Date(`${cleanDate}T${tPart}:00`).getTime();
+    if (!Number.isNaN(localMs)) {
+      return { release_date: cleanDate, release_ts: Math.floor(localMs / 1000) };
+    }
+  }
+  return { release_date: cleanDate, release_ts: 0 };
+}
+
+export async function cloudFetchUpcomingReleases(
+  session?: MusiXXAuthSession | null,
+): Promise<UpcomingReleaseItem[]> {
+  try {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/cloud_playlists?id=eq.musixx_meta_upcoming&select=description`,
+      { headers: supabaseHeaders(session?.access_token) },
+    );
+    if (!res.ok) return [];
+    const rows = (await res.json()) as { description?: string }[];
+    const desc = rows?.[0]?.description;
+    if (!desc) return [];
+    const data = JSON.parse(desc) as { items?: Record<string, unknown>[] };
+    const out: UpcomingReleaseItem[] = [];
+    for (const raw of data.items || []) {
+      const artist = String(raw.artist || '').trim();
+      const title = String(raw.title || '').trim();
+      if (!artist || !title) continue;
+      const { release_date, release_ts } = parseReleaseTsSec(
+        raw.release_date as string | undefined,
+        raw.release_time as string | undefined,
+        raw.release_at as string | undefined,
+        Number(raw.release_ts || 0),
+      );
+      if (!release_date || release_ts <= 0) continue;
+      out.push({
+        release_id: String(raw.release_id || `global_${artist}_${title}_${release_date}`).replace(/\s+/g, '_'),
+        artist,
+        title,
+        cover: String(raw.cover || raw.artist_avatar || '').trim() || undefined,
+        artist_avatar: String(raw.artist_avatar || raw.cover || '').trim() || undefined,
+        release_date,
+        release_time: String(raw.release_time || '00:00'),
+        release_at: String(raw.release_at || ''),
+        release_ts,
+        record_type: String(raw.record_type || 'album').toLowerCase(),
+        source: String(raw.source || 'cloud'),
+        presave_url: String(raw.presave_url || '').trim() || undefined,
+        note: String(raw.note || '').trim() || undefined,
+        is_global: true,
+        is_custom: Boolean(raw.is_custom),
+        query: String(raw.query || `${artist} - ${title}`),
+      });
+    }
+    out.sort((a, b) => a.release_ts - b.release_ts);
+    return out;
+  } catch {
+    return [];
+  }
+}
